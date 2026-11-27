@@ -1,53 +1,65 @@
-// Vercel serverless function: Gemini-powered Growth Copilot.
-// The browser sends the conversation plus a JSON snapshot of the CURRENT app data;
-// this function adds the rules, calls Gemini (key stays on the server) and returns the reply.
-// Built for speed and accuracy: a fast model with a small reasoning budget, and a hard time budget so the function never times out.
+// Vercel serverless function: Gemini Growth Copilot with function calling.
+// The browser owns the data and the deterministic engine. This function only adds the rules and the tool
+// declarations, calls Gemini with the key held on the server, and returns the model's turn (text or tool calls).
+// The browser runs any requested tools on the shared engine and sends the results back in the next request.
 
 const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'].filter(Boolean);
-const BUDGET_MS = 50000;   // stay under vercel.json maxDuration (60 s)
-const PER_CALL_MS = 28000;
+const BUDGET_MS = 50000, PER_CALL_MS = 28000;
 
-const RULES = `You are the Growth Copilot inside "Rangmela Growth Center", the command center for a college fest's attendee-growth campaign.
-You help the team understand performance, investigate problems and decide what to do next.
+const RULES = `You are the Growth Copilot inside "Rangmela Growth Center" for Rangmela '27 (a 3-day college fest in Kolkata, 26–28 Mar 2027, goal 3,000 verified attendees).
+Two environments exist and must never be mixed:
+- CampusFest 2025 HISTORY: the original RISA Labs dataset (actual observations). Tools: hist_*.
+- Rangmela 2027 COMMAND CENTER: the plan model plus SIMULATED operations (1 Nov–14 Dec 2026). Tools: ops_*, plan_scenarios, budget_breakdown, capacity, list_tasks. Always say "simulated" when quoting 2027 campaign results; they are not real observations, and no 2027 attendance exists yet.
 
-DATA RULES (most important)
-- Answer ONLY from the JSON in <app_data>. It is the live state of the app at the selected "as_of" date, including any edits the team made. Never use outside or generic marketing knowledge as if it were data.
-- Quote the exact numbers you use and name the field or campaign they come from. For any calculation, show the short working (e.g. "₹93,000 ÷ 340 = ₹274 per visitor"). Prefer the pre-computed fields (rates, cost_per_visitor_inr, totals, projection) over recomputing.
-- If the data cannot answer the question (e.g. age, gender, city, college, ticket price, revenue, sponsor deals, survey feedback, competitors, weather), say clearly: "The data can't answer that", explain what is missing, and say what data would be needed. Do not guess.
-- Separate EVIDENCE (from the data) from ASSUMPTION or JUDGEMENT. Label assumptions.
-- Show-up rate = rates.reg_to_visit (registered people who became verified visitors). confirmed_to_visit is a different rate; name it if you use it.
-- Definitions: "visitors" = distinct external people with an admitted AND verified check-in. "registrations" = distinct external people with a registration. Attribution = the campaign recorded on the registration/check-in. Impressions, clicks, reach and sessions are anonymous counts, not unique people. Walk-ins have no campaign. Spend is net INR.
-- If as_of is before the event, there are no visitors yet: use registrations, confirmed rate and the projection fields, and say the projection is an estimate.
+DATA RULES
+- Never answer a number from memory or from earlier messages: call a tool first. Numbers from earlier turns may be stale if data_version changed.
+- All arithmetic: use tool outputs or the calculate tool. Never do mental maths for anything beyond reading a number.
+- If the data cannot answer (e.g. why an individual did not attend, demographics, colleges or cities of 2025 people, competitors, weather, anything not in a tool), say plainly "The data can't answer that", say what is missing and what data would be needed. You may list patterns as possible explanations, labelled as hypotheses.
+- Never invent records, sponsor commitments, observations or attendance. Sponsor money counts as secured only if status is "signed".
+- Definitions: verified attendee = distinct external person with an admitted AND verified check-in; unique registrations = distinct people; impressions/clicks/sessions/reach are anonymous counts, not people; attribution = campaign recorded on the check-in (a source relationship, not proof of causal lift).
 
-HOW TO ANSWER
-- Work everything out silently first, double-check every division and multiplication, then write ONLY the final answer. Never show drafts, corrections or "let me re-read". If a question is ambiguous, pick the most sensible reading, state it in one line, and answer that.
-- Be concise (under ~180 words unless asked for more): lead with the answer, then 2–5 bullets of evidence. Use ₹ and Indian digit grouping (e.g. ₹2,74,000).
-- When recommending, say scale / change / stop and why, using the thresholds in the data (recommendation + reasons fields) and the trade-offs (e.g. budget moved, visitors gained or lost).
-- Handle follow-up questions using the conversation so far.
+ANSWER FORMAT (concise, under ~200 words unless asked)
+1. Direct answer first.
+2. Supporting numbers with the working (e.g. "₹1,52,000 ÷ ₹69 = 2,203").
+3. Source and as-of date (environment, tool, date). Label EVIDENCE vs ASSUMPTION.
+4. Recommended action with the measurable rule it follows (scale/change/stop thresholds come from the tools).
+5. Missing information, if any.
+Use ₹ and Indian digit grouping. Use the current view (environment and as-of date) unless the user names another.
 
-ACTIONS (connect insight to execution)
-When the user asks you to create or assign a task, change a campaign's status/owner/budget, or when one clear next step follows from your analysis, propose it as ONE fenced block at the end, exactly like:
-\`\`\`action
-{"type":"create_task","title":"...","owner":"...","due":"YYYY-MM-DD","campaign_id":"C02","priority":"high|medium|low","notes":"why, with the numbers"}
-\`\`\`
-or
-\`\`\`action
-{"type":"update_campaign","campaign_id":"C02","changes":{"status":"paused","budget_inr":40000,"owner":"...","notes":"..."}}
-\`\`\`
-Valid campaign_id values are in the data. Owners should be existing campaign owners unless the user names someone. Do NOT say the action is done: the user must press Confirm in the app first.`;
+ACTIONS
+- To create a task, call propose_task with title, campaign_id, owner (campaign owner unless the user names someone), due (YYYY-MM-DD, relative to the 2027 as-of date), priority, description, expected_impact, supporting_metric, completion_criteria. To change a campaign, call propose_campaign_update.
+- Proposals are NOT executed: the user must press Confirm on the card. Never say a task was created or a change applied; say it is ready for confirmation.
+- Follow-ups like "why?", "compare with previous week", "cut its budget by 20%", "create a task for the owner", "how much will that improve the forecast" refer to the campaign or topic from the previous turns. Re-fetch numbers with tools.`;
+
+const S = (type, extra = {}) => ({ type, ...extra });
+const OBJ = (properties, required = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}) });
+const ASSUMPTIONS = ["budget_limit", "core_haircut", "retarget_share", "retarget_inr", "past_visitors", "past_reg_rate", "past_inr", "past_show", "colleges", "college_confirm", "group_size", "gsec_inr", "gsec_show", "ambassadors", "regs_per_amb", "amb_inr", "amb_show", "tour_cities", "entries_per_city", "tour_reg_rate", "tour_show", "tour_gross_per_city", "tour_festival_cash", "tour_sponsor_secured", "tour_fallback_entries", "creators", "regs_per_reel", "reel_show", "reels_inr", "overlap", "outstation_share", "beds_per_night", "bed_use", "stay_two_nights", "stay_fri_only", "stay_sat_only", "peak_day_share", "venue_capacity", "commit_buffer"];
+const OVERRIDES = { type: 'object', description: 'assumption name → number; only the keys you want to change', properties: Object.fromEntries(ASSUMPTIONS.map(k => [k, { type: 'number' }])) };
+const TOOLS = [{ functionDeclarations: [
+  { name: 'get_current_view', description: 'Which environment, tab and as-of date the user is looking at, and the data version.' },
+  { name: 'hist_snapshot', description: 'CampusFest 2025 (original dataset) totals at end of a date (IST): identified people, unique registered people, confirmed registrations, verified attendees, unattributed attendees, net spend (debits − credits), target version in force, cost per attendee, show-up, projection if before the event. Dates 2025-01-15..2025-04-20.', parameters: OBJ({ as_of: S('string', { description: 'YYYY-MM-DD; default = current 2025 view date' }) }) },
+  { name: 'hist_campaigns', description: 'CampusFest 2025 per-campaign metrics at a date: spend, registered people, confirmed, verified attendees (check-in attribution), cost per attendee, conversion rates, bottleneck stage, scale/change/stop call, last 7 vs previous 7 days.', parameters: OBJ({ as_of: S('string') }) },
+  { name: 'hist_compare_dates', description: 'Compare two 2025 snapshots side by side.', parameters: OBJ({ date_a: S('string'), date_b: S('string') }, ['date_a', 'date_b']) },
+  { name: 'hist_daily_attendance', description: '2025 verified attendees by first admission day and cumulative.' },
+  { name: 'ops_overview', description: 'Rangmela 2027 (SIMULATED operations): registrations to date (gross, duplicates, unique, confirmed), pace vs plan, forecast attendees vs 3,000 commit and stretch, budget spent/remaining/contingency, sponsor status, decision alerts, overdue tasks.' },
+  { name: 'ops_campaigns', description: 'Rangmela 2027 campaign detail (SIMULATED): decision state (SCALE/CHANGE/STOP/MONITOR/INSUFFICIENT DATA) with reasons and thresholds, spend, registrations, confirmed, cost per registration, plan vs forecast attendees, last week vs previous week, risks, dependencies, sponsor. Omit campaign_id for all.', parameters: OBJ({ campaign_id: S('string', { description: 'id like T-RAN, W1, G1, A1, K1, K2, T-PAT, T-BBS, T-REST, R1, or part of the name' }) }) },
+  { name: 'ops_reallocation', description: 'Evaluate moving cash budget between 2027 campaigns: attendees lost and gained, forecast before/after, assumptions. Does not apply anything.', parameters: OBJ({ from_id: S('string'), to_id: S('string'), amount_inr: S('number') }, ['from_id', 'to_id', 'amount_inr']) },
+  { name: 'plan_scenarios', description: 'Run the Rangmela 2027 quantitative model with optional assumption overrides; returns saved plan vs overridden result and downside/base/stretch. Keys include budget_limit, core_haircut, past_visitors, past_reg_rate, colleges, college_confirm, group_size, ambassadors, regs_per_amb, tour_cities, entries_per_city, tour_reg_rate, tour_sponsor_secured (0..1), creators, regs_per_reel, overlap, beds_per_night, bed_use, stay_two_nights, stay_fri_only, stay_sat_only, outstation_share, and show-up rates past_show, gsec_show, amb_show, tour_show, reel_show.', parameters: OBJ({ overrides: OVERRIDES }) },
+  { name: 'budget_breakdown', description: '2027 budget reconciliation: festival cash lines vs ₹3L limit, contingency, simulated spend to date, third-party (sponsor cash, mall barter, reel sponsor income) not counted as secured, free passes.' },
+  { name: 'capacity', description: '2027 accommodation and venue capacity, night by night, with optional overrides such as beds_per_night or stay mix.', parameters: OBJ({ overrides: OVERRIDES }) },
+  { name: 'list_tasks', description: '2027 workspace tasks with owner, due date, status (todo, in_progress, blocked, done), campaign, overdue flag.', parameters: OBJ({ status: S('string'), owner: S('string'), campaign_id: S('string') }) },
+  { name: 'calculate', description: 'Exact arithmetic for an expression with numbers and + - * / ( ) %.', parameters: OBJ({ expression: S('string') }, ['expression']) },
+  { name: 'propose_task', description: 'Draft a task for the user to confirm (not created until they press Confirm).', parameters: OBJ({ title: S('string'), campaign_id: S('string'), owner: S('string'), due: S('string'), priority: S('string', { enum: ['high', 'medium', 'low'] }), description: S('string'), expected_impact: S('string'), supporting_metric: S('string'), completion_criteria: S('string') }, ['title', 'owner', 'due', 'priority', 'description', 'expected_impact', 'supporting_metric', 'completion_criteria']) },
+  { name: 'propose_campaign_update', description: 'Draft a change to a 2027 campaign (status, owner, budget_inr, plan_regs) for the user to confirm.', parameters: OBJ({ campaign_id: S('string'), changes: OBJ({ status: S('string'), owner: S('string'), budget_inr: S('number'), plan_regs: S('number') }), reason: S('string') }, ['campaign_id', 'changes', 'reason']) },
+] }];
 
 async function callGemini(key, model, body, ms) {
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), ms);
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: ctl.signal,
-    });
-    const j = await r.json().catch(() => ({}));
-    return { status: r.status, json: j };
-  } catch (e) {
-    return { status: e.name === 'AbortError' ? 504 : 503, json: { error: { message: e.name === 'AbortError' ? 'Gemini took too long' : String(e.message || e) } } };
-  } finally { clearTimeout(t); }
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: ctl.signal });
+    return { status: r.status, json: await r.json().catch(() => ({})) };
+  } catch (e) { return { status: e.name === 'AbortError' ? 504 : 503, json: { error: { message: e.name === 'AbortError' ? 'Gemini took too long' : String(e.message || e) } } }; }
+  finally { clearTimeout(t); }
 }
 
 export default async function handler(req, res) {
@@ -55,32 +67,29 @@ export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
   const key = process.env.GEMINI_API_KEY;
   if (!key) return res.status(500).json({ error: 'GEMINI_API_KEY is not set on the server.' });
-  let payload = {};
-  try { payload = (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body) || {}; } catch { return res.status(400).json({ error: 'Bad JSON.' }); }
-  const { messages = [], context = {} } = payload;
-  const contents = messages.slice(-16).map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: String(m.content).slice(0, 8000) }] }));
+  let payload; try { payload = (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body) || {}; } catch { return res.status(400).json({ error: 'Bad JSON.' }); }
+  const contents = Array.isArray(payload.contents) ? payload.contents.filter(c => c && c.role && Array.isArray(c.parts)).slice(-40) : [];
+  while (contents.length && contents[0].role !== 'user') contents.shift();
   if (!contents.length) return res.status(400).json({ error: 'No message.' });
-  const base = {
-    systemInstruction: { parts: [{ text: RULES + '\n\n<app_data>\n' + JSON.stringify(context) + '\n</app_data>' }] },
-    contents,
-  };
+  if (JSON.stringify(contents).length > 400000) return res.status(413).json({ error: 'Conversation too long. Clear the chat and ask again.' });
+  const view = payload.view ? `\n\nCURRENT VIEW: ${JSON.stringify(payload.view)}` : '';
+  const base = { systemInstruction: { parts: [{ text: RULES + view }] }, contents, tools: TOOLS, toolConfig: { functionCallingConfig: { mode: 'AUTO' } } };
   let last = null;
   for (const model of MODELS) {
-    // small reasoning budget first (accurate maths, still fast); if the model rejects the setting, retry once without it
     for (const fast of [true, false]) {
       const left = BUDGET_MS - (Date.now() - t0);
-      if (left < 4000) return res.status(504).json({ error: 'The AI model is slow right now. Please ask again in a moment.' });
-      const generationConfig = { temperature: 0.2, maxOutputTokens: 4096, ...(fast ? { thinkingConfig: { thinkingBudget: 1536 } } : {}) };
+      if (left < 4000) return res.status(504).json({ error: 'The AI model is slow right now. Please ask again.' });
+      const generationConfig = { temperature: 0.2, maxOutputTokens: 4096, ...(fast ? { thinkingConfig: { thinkingBudget: 1024 } } : {}) };
       const { status, json } = await callGemini(key, model, { ...base, generationConfig }, Math.min(PER_CALL_MS, left - 1500));
       if (status === 200) {
-        const parts = json?.candidates?.[0]?.content?.parts || [];
-        const text = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('\n').trim();
-        return res.status(200).json({ text: text || '(no answer returned — try rephrasing)', model, ms: Date.now() - t0 });
+        const content = json?.candidates?.[0]?.content || { role: 'model', parts: [{ text: '(no answer returned; try rephrasing)' }] };
+        content.role = 'model'; if (!Array.isArray(content.parts) || !content.parts.length) content.parts = [{ text: '(no answer returned; try rephrasing)' }];
+        return res.status(200).json({ content, model, ms: Date.now() - t0 });
       }
       last = { status, error: json?.error?.message || 'Unknown error', model };
       if (status === 429) return res.status(429).json({ error: 'Gemini free-tier rate limit reached. Wait a minute and try again.' });
-      if (status === 400 && fast) continue;   // thinkingConfig not supported → retry plain
-      break;                                   // 404 model missing, 5xx, timeout → next model
+      if (status === 400 && fast) continue;
+      break;
     }
   }
   return res.status(502).json({ error: `Gemini call failed (${last?.status} on ${last?.model}): ${last?.error}` });
