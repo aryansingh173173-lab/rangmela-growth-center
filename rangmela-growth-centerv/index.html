@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rangmela Growth Center</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">RANGMELA</span><span class="logo-sub">Growth Center</span></div>
+  <button class="copilot-btn" id="openChat">Ask the Copilot</button>
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="diagnose">Diagnose</button>
+    <button data-tab="campaigns">Campaigns</button>
+    <button data-tab="tasks">Tasks</button>
+    <button data-tab="settings">Targets &amp; data</button>
+  </nav>
+  <div class="asof">
+    <label for="asof">Data as of</label>
+    <input type="date" id="asof">
+    <div class="quick" id="quick"></div>
+  </div>
+</header>
+
+<div class="mode" id="mode"></div>
+
+<main>
+  <section id="tab-overview" class="tab on"></section>
+  <section id="tab-diagnose" class="tab"></section>
+  <section id="tab-campaigns" class="tab"></section>
+  <section id="tab-tasks" class="tab"></section>
+  <section id="tab-settings" class="tab"></section>
+</main>
+
+<aside class="chat" id="chat" aria-label="Growth Copilot">
+  <div class="chat-head">
+    <div><b>Growth Copilot</b><span id="chatModel"></span></div>
+    <button id="closeChat" aria-label="Close">×</button>
+  </div>
+  <div class="chat-body" id="chatBody"></div>
+  <div class="chips" id="chips"></div>
+  <form class="chat-form" id="chatForm">
+    <textarea id="chatInput" rows="2" placeholder="Ask about performance, bottlenecks, what to scale or stop…"></textarea>
+    <button type="submit">Send</button>
+  </form>
+</aside>
+
+<div class="modal" id="modal" hidden><div class="modal-card" id="modalCard"></div></div>
+<div class="toast" id="toast"></div>
+
+<script src="vendor/chart.umd.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
