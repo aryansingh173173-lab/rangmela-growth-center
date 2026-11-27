@@ -449,7 +449,8 @@ async function ask(q) {
   const mark = S.chat.length; S.chat.push({ role: 'user', parts: [{ text: q }] }); S.turnProposals = []; const used = [];
   try {
     for (let round = 0; round < 7; round++) {
-      const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: S.chat.slice(-40), view: TOOLS.get_current_view() }) });
+      const call = () => fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: S.chat.slice(-40), view: TOOLS.get_current_view() }) });
+      let r = await call(); if (r.status === 429) { wait.innerHTML = '<span class="muted">AI rate limit, retrying in 15 s…</span>'; await new Promise(res => setTimeout(res, 15000)); r = await call(); }
       const j = await r.json().catch(() => ({ error: 'The Copilot service did not answer.' }));
       if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
       if (j.model) $('#chatModel').textContent = ' · ' + j.model;
