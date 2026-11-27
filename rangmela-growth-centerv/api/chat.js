@@ -3,7 +3,7 @@
 // declarations, calls Gemini with the key held on the server, and returns the model's turn (text or tool calls).
 // The browser runs any requested tools on the shared engine and sends the results back in the next request.
 
-const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'].filter(Boolean);
+const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash'].filter(Boolean); // separate free-tier quotas: on 429 the next model is tried
 const BUDGET_MS = 50000, PER_CALL_MS = 28000;
 
 const RULES = `You are the Growth Copilot inside "Rangmela Growth Center" for Rangmela '27 (a 3-day college fest in Kolkata, 26–28 Mar 2027, goal 3,000 verified attendees).
@@ -74,7 +74,7 @@ export default async function handler(req, res) {
   if (JSON.stringify(contents).length > 400000) return res.status(413).json({ error: 'Conversation too long. Clear the chat and ask again.' });
   const view = payload.view ? `\n\nCURRENT VIEW: ${JSON.stringify(payload.view)}` : '';
   const base = { systemInstruction: { parts: [{ text: RULES + view }] }, contents, tools: TOOLS, toolConfig: { functionCallingConfig: { mode: 'AUTO' } } };
-  let last = null;
+  let last = null, limited = false;
   for (const model of MODELS) {
     for (const fast of [true, false]) {
       const left = BUDGET_MS - (Date.now() - t0);
@@ -87,10 +87,11 @@ export default async function handler(req, res) {
         return res.status(200).json({ content, model, ms: Date.now() - t0 });
       }
       last = { status, error: json?.error?.message || 'Unknown error', model };
-      if (status === 429) return res.status(429).json({ error: 'Gemini free-tier rate limit reached. Wait a minute and try again.' });
+      if (status === 429) { limited = true; break; }
       if (status === 400 && fast) continue;
       break;
     }
   }
+  if (limited) return res.status(429).json({ error: 'Gemini free-tier rate limit reached on every model. Wait about a minute and ask again.' });
   return res.status(502).json({ error: `Gemini call failed (${last?.status} on ${last?.model}): ${last?.error}` });
 }
