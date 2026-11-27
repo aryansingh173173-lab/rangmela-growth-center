@@ -1,7 +1,7 @@
 // Vercel serverless function: Gemini-powered Growth Copilot.
 // The browser sends the conversation plus a JSON snapshot of the CURRENT app data;
 // this function adds the rules, calls Gemini (key stays on the server) and returns the reply.
-// Built for speed: one fast model, thinking off, a hard time budget so the function never times out.
+// Built for speed and accuracy: a fast model with a small reasoning budget, and a hard time budget so the function never times out.
 
 const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'].filter(Boolean);
 const BUDGET_MS = 50000;   // stay under vercel.json maxDuration (60 s)
@@ -15,11 +15,13 @@ DATA RULES (most important)
 - Quote the exact numbers you use and name the field or campaign they come from. For any calculation, show the short working (e.g. "₹93,000 ÷ 340 = ₹274 per visitor"). Prefer the pre-computed fields (rates, cost_per_visitor_inr, totals, projection) over recomputing.
 - If the data cannot answer the question (e.g. age, gender, city, college, ticket price, revenue, sponsor deals, survey feedback, competitors, weather), say clearly: "The data can't answer that", explain what is missing, and say what data would be needed. Do not guess.
 - Separate EVIDENCE (from the data) from ASSUMPTION or JUDGEMENT. Label assumptions.
+- Show-up rate = rates.reg_to_visit (registered people who became verified visitors). confirmed_to_visit is a different rate; name it if you use it.
 - Definitions: "visitors" = distinct external people with an admitted AND verified check-in. "registrations" = distinct external people with a registration. Attribution = the campaign recorded on the registration/check-in. Impressions, clicks, reach and sessions are anonymous counts, not unique people. Walk-ins have no campaign. Spend is net INR.
 - If as_of is before the event, there are no visitors yet: use registrations, confirmed rate and the projection fields, and say the projection is an estimate.
 
 HOW TO ANSWER
-- Be concise: lead with the answer, then 2–5 bullets of evidence. Use ₹ and Indian digit grouping (e.g. ₹2,74,000).
+- Work everything out silently first, double-check every division and multiplication, then write ONLY the final answer. Never show drafts, corrections or "let me re-read". If a question is ambiguous, pick the most sensible reading, state it in one line, and answer that.
+- Be concise (under ~180 words unless asked for more): lead with the answer, then 2–5 bullets of evidence. Use ₹ and Indian digit grouping (e.g. ₹2,74,000).
 - When recommending, say scale / change / stop and why, using the thresholds in the data (recommendation + reasons fields) and the trade-offs (e.g. budget moved, visitors gained or lost).
 - Handle follow-up questions using the conversation so far.
 
@@ -64,11 +66,11 @@ export default async function handler(req, res) {
   };
   let last = null;
   for (const model of MODELS) {
-    // thinking off first (fast); if the model rejects the setting, retry once without it
+    // small reasoning budget first (accurate maths, still fast); if the model rejects the setting, retry once without it
     for (const fast of [true, false]) {
       const left = BUDGET_MS - (Date.now() - t0);
       if (left < 4000) return res.status(504).json({ error: 'The AI model is slow right now. Please ask again in a moment.' });
-      const generationConfig = { temperature: 0.2, maxOutputTokens: 1500, ...(fast ? { thinkingConfig: { thinkingBudget: 0 } } : {}) };
+      const generationConfig = { temperature: 0.2, maxOutputTokens: 4096, ...(fast ? { thinkingConfig: { thinkingBudget: 1536 } } : {}) };
       const { status, json } = await callGemini(key, model, { ...base, generationConfig }, Math.min(PER_CALL_MS, left - 1500));
       if (status === 200) {
         const parts = json?.candidates?.[0]?.content?.parts || [];
