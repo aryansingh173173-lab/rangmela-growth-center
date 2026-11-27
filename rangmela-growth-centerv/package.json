@@ -3,9 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Attendee-growth command center: funnel dashboard, campaign and task manager, Gemini copilot.",
+  "description": "Rangmela 27 growth command center: 2025 historical analysis, 2027 forecast and decisions, scenario simulator, tasks, tool-calling Gemini copilot.",
   "scripts": {
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node tests/run.mjs"
   },
   "engines": {
     "node": ">=18"

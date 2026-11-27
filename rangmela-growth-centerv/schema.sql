@@ -115,3 +115,23 @@ begin
     execute format('create policy demo_all on %I for all to anon, authenticated using (true) with check (true)', t);
   end loop;
 end $$;
+
+-- Let the public API roles use these tables (Supabase usually does this automatically; this makes it explicit).
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on all tables in schema public to anon, authenticated;
+
+-- v2: per-visitor sandbox workspaces for the 2027 command center (simulated scenario, tasks, edits).
+-- The 2025 historical data is served read-only from data/seed.json and is never written by the app.
+create table if not exists workspaces (id text primary key, doc jsonb not null, updated_at timestamptz default now());
+alter table workspaces enable row level security;
+drop policy if exists ws_all on workspaces;
+create policy ws_all on workspaces for all to anon, authenticated using (true) with check (true);
+grant select, insert, update on workspaces to anon, authenticated;
+-- historical mirror tables become read-only for the public key
+do $$ declare t text; begin
+  foreach t in array array['campaigns','targets','daily_marketing','people','registrations','reg_history','checkins','engagement_daily'] loop
+    execute format('drop policy if exists demo_all on %I', t);
+    execute format('drop policy if exists read_only on %I', t);
+    execute format('create policy read_only on %I for select to anon, authenticated using (true)', t);
+  end loop;
+end $$;

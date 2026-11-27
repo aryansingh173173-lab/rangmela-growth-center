@@ -1,424 +1,491 @@
 'use strict';
-/* Rangmela Growth Center: attendee-growth command center.
-   Data: Supabase when configured (via /api/config), otherwise the browser (localStorage) with the same 2025 seed.
-   Metrics follow the dataset's rules: as-of end of day IST, latest status version per registration,
-   visitors = distinct external people with an admitted + verified check-in, duplicates removed. */
-
-const S = { cfg: {}, mode: 'local', db: null, data: null, seed: null, asOf: null, charts: {}, chat: [], busy: false, sel: null };
-let EVENT = null;
-const TABLES = { campaigns: 'campaigns', targets: 'targets', daily: 'daily_marketing', people: 'people', registrations: 'registrations', reg_history: 'reg_history', checkins: 'checkins', engagement: 'engagement_daily', tasks: 'tasks', activity: 'activity_log' };
-const PACE = { 11: 0.005, 10: 0.034, 9: 0.1, 8: 0.19, 7: 0.295, 6: 0.392, 5: 0.463, 4: 0.54, 3: 0.657, 2: 0.785, 1: 0.902, 0: 1 }; // 2025 share of final registrations already in, by weeks before the event
-const REG_TO_VISIT_2025 = 0.72; // 2,050 visitors ÷ 2,840 registrations in the 2025 data
-const STAGES = { ctr: 'Impression → click', click_to_session: 'Click → landing visit', session_to_start: 'Landing → form start', identified_to_reg: 'Lead → registration', reg_to_confirmed: 'Registration → confirmed', confirmed_to_visit: 'Confirmed → showed up' };
-
-// ---------- utils ----------
+/* Rangmela Growth Center — UI. All numbers come from engine.js (RG); nothing is hard-coded here.
+   Two environments, never mixed:
+   - hist2025 : CampusFest 2025 historical analysis on the original RISA Labs dataset (read-only, data/seed.json).
+   - ops2027  : Rangmela '27 command center: the strategy model + clearly labelled SIMULATED operations, saved per visitor sandbox. */
+const U = RG.util; const { div, inr, pc, addDays, istDay, weekStart } = U;
+const S = { env: 'ops2027', tab: { ops2027: 'command', hist2025: 'overview' }, hist: null, histAsOf: '2025-04-20', ws: null, cfg: {}, db: null, sandbox: null, charts: {}, chat: [], busy: false, sim: null, filters: {}, dataVersion: 1, saving: null };
 const $ = s => document.querySelector(s);
 const fmt = n => (n == null || !isFinite(n)) ? '–' : Math.round(n).toLocaleString('en-IN');
-const inr = n => (n == null || !isFinite(n)) ? '–' : (n < 0 ? '−₹' : '₹') + Math.abs(Math.round(n)).toLocaleString('en-IN');
-const div = (a, b) => (b ? a / b : null);
-const pc = x => (x == null || !isFinite(x)) ? '–' : (x * 100).toFixed(x < 0.1 ? 1 : 0) + '%';
-const r3 = x => (x == null || !isFinite(x)) ? null : Math.round(x * 1000) / 1000;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-const ts = v => (v ? Date.parse(v) : NaN);
-const eod = d => Date.parse(d + 'T23:59:59.999+05:30');
-const istDay = v => new Date(Date.parse(v) + 5.5 * 3600e3).toISOString().slice(0, 10);
-const addDays = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
-const weekStart = d => { const t = new Date(d + 'T12:00:00Z'); const w = (t.getUTCDay() + 6) % 7; return addDays(d, -w); };
-function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600); }
+const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2800); }
+const DEC = { 'SCALE': 'scale', 'CHANGE': 'change', 'STOP': 'stop', 'MONITOR': 'monitor', 'INSUFFICIENT DATA': 'insufficient' };
+const chip = c => `<span class="chip ${DEC[c] || 'monitor'}">${esc(c)}</span>`;
+const STATUS = [['todo', 'To do'], ['in_progress', 'In progress'], ['blocked', 'Blocked'], ['done', 'Completed']];
+const statusLabel = s => (STATUS.find(x => x[0] === s) || [0, s])[1];
 
-function expandSeed(seed) {
-  const ex = b => b.rows.map(r => Object.fromEntries(b.cols.map((c, i) => [c, r[i]])));
-  const out = { campaigns: seed.campaigns.map(c => ({ ...c })), targets: seed.targets.map(t => ({ ...t })), daily: ex(seed.daily), people: ex(seed.people), registrations: ex(seed.registrations),
-    reg_history: ex(seed.reg_history), checkins: ex(seed.checkins), engagement: ex(seed.engagement), tasks: [], activity: [] };
-  const d = (n) => addDays(seed.event.history_end, n);
-  out.tasks = [
-    { id: 'TK-seed-1', title: 'Cut Paid Social to a ₹30k retargeting-only budget', owner: 'Arjun Verma', due: d(7), status: 'todo', priority: 'high', campaign_id: 'C02', notes: '₹274 per verified visitor and 50% show-up in 2025.', source: 'seed' },
-    { id: 'TK-seed-2', title: 'Brief Student Referrals on a bring-a-friend code', owner: 'Dev Malhotra', due: d(10), status: 'doing', priority: 'medium', campaign_id: 'C05', notes: 'Cheapest channel at ₹69 per visitor.', source: 'seed' },
-    { id: 'TK-seed-3', title: 'Write the post-fest report for the sponsor team', owner: 'Meera Iyer', due: d(-2), status: 'done', priority: 'low', campaign_id: null, notes: '', source: 'seed' },
-  ];
-  return out;
-}
-function normalise(D) {
-  const nums = { daily: ['impressions', 'clicks', 'reach', 'sessions', 'reg_starts', 'spend_inr'], engagement: ['events', 'people'], targets: ['identified_goal', 'registration_goal', 'visitors_goal', 'budget_inr'], campaigns: ['budget_inr'] };
-  for (const [k, cols] of Object.entries(nums)) for (const r of D[k]) for (const c of cols) if (r[c] != null && r[c] !== '') r[c] = Number(r[c]);
-  for (const r of D.daily) r.date = String(r.date).slice(0, 10);
-  for (const r of D.engagement) r.date = String(r.date).slice(0, 10);
-  for (const r of D.tasks) if (r.due) r.due = String(r.due).slice(0, 10);
-  return D;
-}
-
-// ---------- data layers ----------
-const Local = {
-  key: 'rangmela_gc_v1',
+// ---------------- persistence: 2027 workspace per visitor sandbox ----------------
+const WSStore = {
+  key: 'rangmela_ws_v2',
   async load() {
-    const base = expandSeed(S.seed);
-    try { const saved = JSON.parse(localStorage.getItem(this.key) || 'null'); if (saved) for (const k of ['campaigns', 'targets', 'daily', 'tasks', 'activity']) if (saved[k]) base[k] = saved[k]; } catch (e) { /* ignore */ }
-    return base;
+    let doc = null;
+    if (S.db) { try { const { data, error } = await S.db.from('workspaces').select('doc').eq('id', S.sandbox).maybeSingle(); if (error) throw error; doc = data && data.doc; S.persist = 'supabase'; } catch (e) { console.warn('workspace load (Supabase) failed, using browser storage', e); S.persist = 'local'; } }
+    if (!doc) { try { doc = JSON.parse(localStorage.getItem(this.key + ':' + S.sandbox) || 'null'); } catch (e) { doc = null; } }
+    if (!doc || doc.version !== 2) { doc = RG.ops.seed(); await this.save(doc); }
+    return doc;
   },
-  save() { try { localStorage.setItem(this.key, JSON.stringify({ campaigns: S.data.campaigns, targets: S.data.targets, daily: S.data.daily, tasks: S.data.tasks, activity: S.data.activity.slice(-200) })); } catch (e) { toast('Could not save in this browser'); } },
-  async upsert(k, row) { const a = S.data[k]; const i = a.findIndex(r => r.id === row.id); if (i >= 0) a[i] = { ...a[i], ...row }; else a.push(row); this.save(); },
-  async remove(k, id) { S.data[k] = S.data[k].filter(r => r.id !== id); if (k === 'campaigns') S.data.daily = S.data.daily.filter(d => d.campaign_id !== id); this.save(); },
-  async reset() { localStorage.removeItem(this.key); },
-};
-const Remote = {
-  async all(t) { let rows = [], from = 0; for (;;) { const { data, error } = await S.db.from(t).select('*').range(from, from + 999); if (error) throw error; rows = rows.concat(data); if (data.length < 1000) break; from += 1000; } return rows; },
-  async load() { const out = {}; for (const [k, t] of Object.entries(TABLES)) out[k] = await this.all(t); return out; },
-  async upsert(k, row) { const { error } = await S.db.from(TABLES[k]).upsert(row); if (error) throw error; const a = S.data[k]; const i = a.findIndex(r => r.id === row.id); if (i >= 0) a[i] = { ...a[i], ...row }; else a.push(row); },
-  async remove(k, id) { const { error } = await S.db.from(TABLES[k]).delete().eq('id', id); if (error) throw error; S.data[k] = S.data[k].filter(r => r.id !== id); if (k === 'campaigns') S.data.daily = S.data.daily.filter(d => d.campaign_id !== id); },
-  async reset(progress) {
-    const seed = expandSeed(S.seed);
-    for (const k of ['tasks', 'activity', 'engagement', 'checkins', 'reg_history', 'registrations', 'people', 'daily', 'targets', 'campaigns']) {
-      const { error } = await S.db.from(TABLES[k]).delete().not(k === 'engagement' ? 'campaign_id' : 'id', 'is', null); if (error) throw error;
-    }
-    for (const k of ['campaigns', 'targets', 'daily', 'people', 'registrations', 'reg_history', 'checkins', 'engagement', 'tasks']) {
-      const rows = seed[k];
-      for (let i = 0; i < rows.length; i += 500) { const { error } = await S.db.from(TABLES[k]).insert(rows.slice(i, i + 500)); if (error) throw error; progress && progress(k, Math.min(i + 500, rows.length), rows.length); }
-    }
+  async save(doc) {
+    doc.updated_at = new Date().toISOString(); S.dataVersion++;
+    try { localStorage.setItem(this.key + ':' + S.sandbox, JSON.stringify(doc)); } catch (e) { /* ignore */ }
+    if (S.db && S.persist !== 'local') { const { error } = await S.db.from('workspaces').upsert({ id: S.sandbox, doc, updated_at: doc.updated_at }); if (error) { console.error(error); toast('Saved in this browser only (database error: ' + error.message + ')'); return false; } }
+    return true;
   },
 };
-let Data = Local;
-async function log(kind, detail) { const row = { id: uid('L'), at: new Date().toISOString(), kind, detail }; try { await Data.upsert('activity', row); } catch (e) { S.data.activity.push(row); } }
+async function commit(kind, detail) { S.ws.activity = (S.ws.activity || []).concat({ id: uid('L'), at: new Date().toISOString(), kind, detail }).slice(-200); await WSStore.save(S.ws); render(); }
 
-// ---------- metrics engine ----------
-function compute(D, asOf) {
-  const T = eod(asOf), evStart = ts(EVENT.starts_at), evEnd = ts(EVENT.ends_at);
-  const phase = T < evStart ? 'pre' : (T <= evEnd ? 'during' : 'post');
-  const camps = D.campaigns.slice().sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
-  const C = {};
-  const blank = c => ({ c, spend: 0, impressions: 0, clicks: 0, reach: 0, sessions: 0, reg_starts: 0, identified: 0, registrations: 0, confirmed: 0, cancelled: 0, waitlisted: 0, interested: 0, visitors: 0, eng: {}, last7: { regs: 0, spend: 0 }, prev7: { regs: 0, spend: 0 } });
-  camps.forEach(c => { C[c.id] = blank(c); });
-  const d7 = addDays(asOf, -6), d14 = addDays(asOf, -13);
-  for (const d of D.daily) { if (d.date > asOf) continue; const x = C[d.campaign_id]; if (!x) continue;
-    x.spend += +d.spend_inr || 0; x.impressions += +d.impressions || 0; x.clicks += +d.clicks || 0; x.reach += +d.reach || 0; x.sessions += +d.sessions || 0; x.reg_starts += +d.reg_starts || 0;
-    if (d.date >= d7) x.last7.spend += +d.spend_inr || 0; else if (d.date >= d14) x.prev7.spend += +d.spend_inr || 0; }
-  const ext = new Set(); let identified = 0;
-  for (const p of D.people) if (p.person_type === 'external') { ext.add(p.id); if (ts(p.first_seen_at) <= T) { identified++; if (p.campaign_id && C[p.campaign_id]) C[p.campaign_id].identified++; } }
-  const regCamp = {}, regPeople = new Set(), byCamp = {}, regDates = [];
-  for (const r of D.registrations) { if (!ext.has(r.person_id)) continue; const t = ts(r.registered_at); if (t > T) continue;
-    regCamp[r.id] = r.campaign_id; regPeople.add(r.person_id); (byCamp[r.campaign_id || '_'] ||= new Set()).add(r.person_id); const day = istDay(r.registered_at); regDates.push(day);
-    const x = C[r.campaign_id]; if (x) { if (day >= d7) x.last7.regs++; else if (day >= d14) x.prev7.regs++; } }
-  for (const [k, s] of Object.entries(byCamp)) if (C[k]) C[k].registrations = s.size;
-  const latest = {};
-  for (const h of D.reg_history) { if (!(h.registration_id in regCamp)) continue; const t = ts(h.effective_at); if (t > T) continue; const L = latest[h.registration_id]; if (!L || t > L.t || (t === L.t && h.id > L.id)) latest[h.registration_id] = { t, s: h.status, id: h.id }; }
-  const st = { confirmed: 0, cancelled: 0, waitlisted: 0, interested: 0 };
-  for (const [rid, L] of Object.entries(latest)) { st[L.s] = (st[L.s] || 0) + 1; const x = C[regCamp[rid]]; if (x) x[L.s] = (x[L.s] || 0) + 1; }
-  const vis = new Set(), walk = new Set(), vByCamp = {}, visDates = {};
-  for (const k of D.checkins) { if (k.result !== 'admitted' || k.verification !== 'verified' || !ext.has(k.person_id)) continue; if (ts(k.occurred_at) > T) continue;
-    if (!vis.has(k.person_id)) visDates[k.person_id] = istDay(k.occurred_at); vis.add(k.person_id);
-    if (k.campaign_id) (vByCamp[k.campaign_id] ||= new Set()).add(k.person_id); else walk.add(k.person_id); }
-  for (const [k, s] of Object.entries(vByCamp)) if (C[k]) C[k].visitors = s.size;
-  for (const e of D.engagement) if (e.date <= asOf && C[e.campaign_id]) { const x = C[e.campaign_id].eng; x[e.event_type] = (x[e.event_type] || 0) + (+e.events || 0); }
-  const list = camps.map(c => C[c.id]);
-  const sum = k => list.reduce((a, x) => a + (x[k] || 0), 0);
-  const tot = { spend: sum('spend'), impressions: sum('impressions'), clicks: sum('clicks'), reach_reported: sum('reach'), sessions: sum('sessions'), reg_starts: sum('reg_starts'),
-    identified, registrations: regPeople.size, ...st, visitors: vis.size, walk_in_visitors: walk.size, campaign_visitors: sum('visitors'), campaign_identified: sum('identified') };
-  const rates = x => ({ ctr: div(x.clicks, x.impressions), click_to_session: div(x.sessions, x.clicks), session_to_start: div(x.reg_starts, x.sessions), identified_to_reg: div(x.registrations, x.identified ?? x.campaign_identified),
-    reg_to_confirmed: div(x.confirmed, x.registrations), confirmed_to_visit: phase === 'pre' ? null : div(x.visitors, x.confirmed), reg_to_visit: phase === 'pre' ? null : div(x.visitors, x.registrations) });
-  tot.rates = rates(tot);
-  const portfolio = rates({ ...tot, identified: tot.campaign_identified, visitors: tot.campaign_visitors });
-  for (const x of list) {
-    x.rates = rates(x); x.cpr = div(x.spend, x.registrations); x.cpv = div(x.spend, x.visitors); x.share = div(x.spend, tot.spend) || 0;
-    let worst = null;
-    for (const s of Object.keys(STAGES)) { const a = x.rates[s], b = portfolio[s]; if (a == null || b == null || !b) continue; const ratio = a / b; if (!worst || ratio < worst.ratio) worst = { stage: s, label: STAGES[s], rate: a, portfolio: b, ratio }; }
-    x.bottleneck = worst && worst.ratio < 0.85 ? worst : null;
-  }
-  const tgs = D.targets.slice().sort((a, b) => ts(a.effective_at) - ts(b.effective_at)); let target = tgs[0] || {}; for (const t of tgs) if (ts(t.effective_at) <= T) target = t;
-  let proj;
-  if (phase === 'pre') { const days = (evStart - T) / 864e5, wk = Math.floor(days / 7); const P = w => (w > 11 ? 0.005 : PACE[w]);
-    const share = Math.max(0.005, P(wk + 1) + ((7 * (wk + 1) - days) / 7) * (P(wk) - P(wk + 1))); const pr = tot.registrations / share;
-    proj = { weeks_before_event: Math.round(days / 7 * 10) / 10, share_of_final_registrations_usually_in_by_now: r3(share), projected_registrations: Math.round(pr), projected_visitors: Math.round(pr * REG_TO_VISIT_2025), confidence: share < 0.2 ? 'low' : share < 0.5 ? 'medium' : 'high', method: '2025 registration curve × 72% registration→visitor (2025)' };
-  } else proj = { projected_visitors: tot.visitors, method: phase === 'during' ? 'event in progress: actual so far' : 'final actual' };
-  const blendedV = div(tot.spend, tot.campaign_visitors), blendedR = div(tot.spend, tot.registrations);
-  for (const x of list) x.rec = recommend(x, phase, blendedV, blendedR, tot);
-  // reallocation suggestion
-  const stops = list.filter(x => x.rec.call === 'stop' && x.spend > 0), scales = list.filter(x => x.rec.call === 'scale');
-  let realloc = null;
-  if (stops.length && scales.length) {
-    const key = phase === 'pre' ? 'cpr' : 'cpv';
-    const moved = stops.reduce((a, x) => a + x.spend * 0.5, 0);
-    const lost = stops.reduce((a, x) => a + (x[key] ? x.spend * 0.5 / x[key] : 0), 0);
-    const scaleSpend = scales.reduce((a, x) => a + x.spend, 0), scaleOut = scales.reduce((a, x) => a + (phase === 'pre' ? x.registrations : x.visitors), 0);
-    const eff = scaleOut ? scaleSpend / scaleOut : null; const gained = eff ? moved / eff : 0;
-    realloc = { move_inr: Math.round(moved), from: stops.map(x => x.c.name), to: scales.map(x => x.c.name), unit: phase === 'pre' ? 'registrations' : 'visitors', lost: Math.round(lost), gained: Math.round(gained), net: Math.round(gained - lost),
-      assumption: 'Moves 50% of the stop campaigns’ spend; assumes the scale campaigns keep their average cost per result (no diminishing returns), so treat as an upper bound.' };
-  }
-  return { asOf, T, phase, list, tot, target, proj, realloc, portfolio, regDates, visDates: Object.values(visDates) };
+// ---------------- boot ----------------
+async function init() {
+  try { S.sandbox = localStorage.getItem('rangmela_sandbox') || uid('sbx-'); localStorage.setItem('rangmela_sandbox', S.sandbox); } catch (e) { S.sandbox = uid('sbx-'); }
+  try { S.cfg = await (await fetch('/api/config')).json(); } catch (e) { S.cfg = {}; }
+  if (S.cfg.supabaseUrl && S.cfg.supabaseAnonKey && window.supabase) S.db = window.supabase.createClient(S.cfg.supabaseUrl, S.cfg.supabaseAnonKey);
+  const seed = await (await fetch('data/seed.json')).json();
+  S.hist = RG.hist.normalise(RG.hist.expandSeed(seed));
+  S.ws = await WSStore.load();
+  $('#asof').value = S.ws.asOf; buildChips(); render();
+  if (!S.cfg.copilot) $('#chatModel').textContent = ' · AI key not configured on this deployment';
 }
-function recommend(x, phase, bV, bR, tot) {
-  const s = x.c.status;
-  if (s === 'paused' || s === 'stopped') return { call: 'watch', reasons: ['Campaign is ' + s + ' (set in Campaigns)'] };
-  if (!x.spend && !x.registrations) return { call: 'watch', reasons: ['No activity recorded yet'] };
-  if (phase !== 'pre' && tot.campaign_visitors) {
-    const r = x.rates.reg_to_visit; const reasons = [`${inr(x.cpv)}/visitor vs ${inr(bV)} blended`, `${pc(r)} show-up`];
-    if (x.cpv != null && x.cpv <= 0.8 * bV && r >= 0.7) return { call: 'scale', reasons };
-    if (x.cpv == null || x.cpv >= 1.8 * bV || r < 0.55) return { call: 'stop', reasons };
-    return { call: 'change', reasons: reasons.concat(x.bottleneck ? ['Fix: ' + x.bottleneck.label] : []) };
-  }
-  const c = x.rates.reg_to_confirmed, cb = tot.rates.reg_to_confirmed; const reasons = [`${inr(x.cpr)}/registration vs ${inr(bR)} blended`, `${pc(c)} confirmed`];
-  if (x.cpr != null && x.cpr <= 0.8 * bR && c >= (cb || 0)) return { call: 'scale', reasons };
-  if (x.cpr == null || x.cpr >= 1.8 * bR) return { call: 'stop', reasons };
-  return { call: 'change', reasons: reasons.concat(x.bottleneck ? ['Fix: ' + x.bottleneck.label] : []) };
-}
+function asOf() { return S.env === 'ops2027' ? S.ws.asOf : S.histAsOf; }
 
-// ---------- rendering ----------
-function chart(id, cfg) { if (S.charts[id]) S.charts[id].destroy(); const el = document.getElementById(id); if (!el || !window.Chart) return; S.charts[id] = new Chart(el, cfg); }
-if (window.Chart) { Chart.defaults.font.family = 'Poppins, system-ui, sans-serif'; Chart.defaults.color = '#5f5f5f'; }
-const chip = c => `<span class="chip ${c}">${{ scale: 'SCALE', change: 'CHANGE', stop: 'STOP', watch: 'WATCH' }[c]}</span>`;
-function kpi(label, val, goal, sub, opts = {}) {
-  const r = goal ? val / goal : null; const cls = r == null ? '' : r >= 1 ? 'good' : r >= 0.9 ? 'warn' : 'bad';
-  return `<div class="card kpi"><div class="label">${label}</div><div class="big">${opts.money ? inr(val) : fmt(val)}</div>
-    ${goal ? `<div class="bar"><i style="width:${Math.min(100, (r || 0) * 100)}%;background:${cls === 'good' ? '#1F9E89' : cls === 'warn' ? '#D88B00' : '#C8323B'}"></i></div>` : ''}
-    <div class="sub">${goal ? `<b class="${cls}">${pc(r)}</b> of ${opts.money ? inr(goal) : fmt(goal)} ${opts.goalWord || 'goal'}` : ''}${sub ? ` · ${sub}` : ''}</div></div>`;
-}
+// ---------------- render shell ----------------
+const TABS = { ops2027: [['command', 'Command center'], ['campaigns', 'Campaigns'], ['simulator', 'Scenario simulator'], ['tasks', 'Tasks'], ['plan', 'Plan & assumptions']],
+  hist2025: [['overview', 'Overview'], ['diagnose', 'Diagnose'], ['hcampaigns', 'Campaigns'], ['data', 'Data & verification']] };
 function render() {
-  const M = S.M = compute(S.data, S.asOf);
-  $('#mode').innerHTML = `<b>${S.mode === 'supabase' ? 'Live database (Supabase)' : 'Browser storage mode'}</b> · ${EVENT.name}, ${istDay(EVENT.starts_at)} to ${istDay(EVENT.ends_at)} · as of end of ${S.asOf} (IST) · phase: <b>${{ pre: 'before the fest', during: 'fest days', post: 'after the fest' }[M.phase]}</b> · target version: <b>${esc(M.target.version || '–')}</b>`;
-  renderOverview(M); renderDiagnose(M); renderCampaigns(M); renderTasks(M); renderSettings(M);
-}
-function renderOverview(M) {
-  const t = M.target, T = M.tot;
-  const visTile = M.phase === 'pre'
-    ? kpi('Projected verified visitors', M.proj.projected_visitors, t.visitors_goal, `projection, ${M.proj.confidence} confidence`, { goalWord: 'visitor goal' })
-    : kpi('Verified outside visitors', T.visitors, t.visitors_goal, `${fmt(T.walk_in_visitors)} walk-ins`, { goalWord: 'visitor goal' });
-  const cpvTxt = T.campaign_visitors ? `${inr(div(T.spend, T.campaign_visitors))} per campaign-traced visitor` : `${inr(div(T.spend, T.registrations))} per registration`;
-  const dec = [];
-  if (M.realloc) dec.push(`<div class="decision"><b>Reallocate ${inr(M.realloc.move_inr)}</b> from ${M.realloc.from.join(', ')} to ${M.realloc.to.join(', ')}: about <b>${M.realloc.net >= 0 ? '+' : ''}${fmt(M.realloc.net)} net ${M.realloc.unit}</b> (+${fmt(M.realloc.gained)} gained, −${fmt(M.realloc.lost)} lost).<div class="reason">${M.realloc.assumption}</div>
-    <button class="btn sm o" data-mk-task="${esc(`Move ${inr(M.realloc.move_inr)} from ${M.realloc.from.join(' + ')} to ${M.realloc.to.join(' + ')}`)}" data-mk-notes="${esc(`Net ${M.realloc.net} ${M.realloc.unit} expected (dashboard estimate, ${S.asOf}).`)}">Create task</button></div>`);
-  const bn = M.list.filter(x => x.bottleneck).sort((a, b) => a.bottleneck.ratio - b.bottleneck.ratio).slice(0, 3);
-  bn.forEach(x => dec.push(`<div class="decision"><b>${esc(x.c.name)}: ${x.bottleneck.label}</b> converts at ${pc(x.bottleneck.rate)} vs ${pc(x.bottleneck.portfolio)} portfolio average. ${chip(x.rec.call)}
-    <button class="btn sm g" data-mk-task="${esc(`Fix ${x.bottleneck.label.toLowerCase()} for ${x.c.name}`)}" data-mk-camp="${x.c.id}" data-mk-owner="${esc(x.c.owner || '')}" data-mk-notes="${esc(`${x.bottleneck.label}: ${pc(x.bottleneck.rate)} vs ${pc(x.bottleneck.portfolio)} portfolio (as of ${S.asOf}).`)}">Create task</button></div>`));
-  if (!dec.length) dec.push('<div class="muted">No clear reallocation or bottleneck at this date.</div>');
-  const rows = M.list.map(x => `<tr><td><b>${esc(x.c.name)}</b><div class="muted">${esc(x.c.channel || '')} · ${esc(x.c.owner || '')}${x.c.status && x.c.status !== 'active' ? ' · ' + esc(x.c.status) : ''}</div></td>
-    <td class="n">${inr(x.spend)}</td><td class="n">${fmt(x.identified)}</td><td class="n">${fmt(x.registrations)}</td><td class="n">${fmt(x.confirmed)}</td><td class="n">${M.phase === 'pre' ? '–' : fmt(x.visitors)}</td>
-    <td class="n">${inr(x.cpr)}</td><td class="n">${M.phase === 'pre' ? '–' : inr(x.cpv)}</td><td class="n">${M.phase === 'pre' ? pc(x.rates.reg_to_confirmed) : pc(x.rates.reg_to_visit)}</td>
-    <td class="call">${chip(x.rec.call)}<div class="reason">${x.rec.reasons.map(esc).join(' · ')}</div></td></tr>`).join('');
-  $('#tab-overview').innerHTML = `
-  <div class="row r4">${visTile}${kpi('Registrations (distinct people)', T.registrations, t.registration_goal, `${fmt(T.confirmed)} confirmed`)}
-    ${kpi('Identified outside people', T.identified, t.identified_goal)}${kpi('Marketing spend', T.spend, t.budget_inr, cpvTxt, { money: true, goalWord: 'approved budget' })}</div>
-  <div class="row r2"><div class="card"><h3>Growth funnel <small>distinct outside people, as of ${S.asOf}</small></h3><div class="chart-box"><canvas id="cFunnel"></canvas></div>
-      <div class="note">Top of funnel (anonymous counts): ${fmt(T.impressions)} impressions → ${fmt(T.clicks)} clicks (${pc(T.rates.ctr)}) → ${fmt(T.sessions)} landing sessions → ${fmt(T.reg_starts)} form starts. Registration status now: ${fmt(T.confirmed)} confirmed, ${fmt(T.cancelled)} cancelled, ${fmt(T.waitlisted)} waitlisted, ${fmt(T.interested)} interested.</div></div>
-    <div class="card"><h3>Registrations vs goal <small>cumulative, by day</small></h3><div class="chart-box"><canvas id="cPace"></canvas></div>
-      <div class="note">${M.phase === 'pre' ? `Projection: ${fmt(M.proj.projected_registrations)} registrations → ${fmt(M.proj.projected_visitors)} visitors (${M.proj.method}; ${M.proj.weeks_before_event} weeks out, ${pc(M.proj.share_of_final_registrations_usually_in_by_now)} of registrations are usually in by now).` : `Final: ${fmt(T.visitors)} verified outside visitors (${fmt(T.campaign_visitors)} traced to campaigns, ${fmt(T.walk_in_visitors)} walk-ins).`}</div></div></div>
-  <div class="row r2"><div class="card"><h3>Campaign performance <small>scale / change / stop rules: cost ≤0.8× blended and ≥70% show-up = scale; ≥1.8× blended or &lt;55% show-up = stop</small></h3>
-      <div style="overflow-x:auto"><table><thead><tr><th>Campaign</th><th class="n">Spend</th><th class="n">Leads</th><th class="n">Regs</th><th class="n">Confirmed</th><th class="n">Visitors</th><th class="n">₹/reg</th><th class="n">₹/visitor</th><th class="n">${M.phase === 'pre' ? 'Confirmed %' : 'Show-up %'}</th><th>Call</th></tr></thead><tbody>${rows}</tbody></table></div></div>
-    <div class="card"><h3>Decisions to make</h3>${dec.join('')}<h3 style="margin-top:14px">${M.phase === 'pre' ? 'Cost per registration' : 'Cost per verified visitor'} <small>by campaign</small></h3><div class="chart-box" style="height:220px"><canvas id="cCost"></canvas></div></div></div>`;
-  const F = [T.identified, T.registrations, T.confirmed, M.phase === 'pre' ? M.proj.projected_visitors : T.visitors];
-  chart('cFunnel', { type: 'bar', data: { labels: ['Identified people', 'Registered', 'Confirmed (now)', M.phase === 'pre' ? 'Projected visitors' : 'Verified visitors'], datasets: [{ data: F, backgroundColor: ['#0D3B66', '#1E5288', '#E2602B', '#F4A81D'] }] },
-    options: { indexAxis: 'y', maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => fmt(c.raw) + (c.dataIndex ? ` (${pc(c.raw / F[c.dataIndex - 1])} of previous)` : '') } } }, scales: { x: { grid: { color: '#eee' } }, y: { grid: { display: false } } } } });
-  const days = []; for (let d = EVENT.history_start; d <= S.asOf && d <= EVENT.history_end; d = addDays(d, 1)) days.push(d);
-  const cnt = {}; for (const d of M.regDates) cnt[d] = (cnt[d] || 0) + 1; let c = 0; const cum = days.map(d => (c += cnt[d] || 0));
-  chart('cPace', { type: 'line', data: { labels: days, datasets: [{ label: 'Registrations', data: cum, borderColor: '#0D3B66', pointRadius: 0, borderWidth: 2.5, fill: false },
-    { label: 'Goal', data: days.map(() => M.target.registration_goal), borderColor: '#E2602B', borderDash: [6, 4], pointRadius: 0, borderWidth: 1.5 }] },
-    options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { x: { ticks: { maxTicksLimit: 8 }, grid: { display: false } }, y: { beginAtZero: true, grid: { color: '#eee' } } } } });
-  const key = M.phase === 'pre' ? 'cpr' : 'cpv';
-  chart('cCost', { type: 'bar', data: { labels: M.list.map(x => x.c.name), datasets: [{ data: M.list.map(x => Math.round(x[key] || 0)), backgroundColor: M.list.map(x => ({ scale: '#1F9E89', change: '#D88B00', stop: '#C8323B', watch: '#8c8a99' }[x.rec.call])) }] },
-    options: { indexAxis: 'y', maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => inr(c.raw) } } }, scales: { x: { grid: { color: '#eee' } }, y: { grid: { display: false } } } } });
-}
-function renderDiagnose(M) {
-  const st = Object.keys(STAGES);
-  const head = st.map(s => `<th class="n">${STAGES[s]}</th>`).join('');
-  const rows = M.list.map(x => `<tr><td><b>${esc(x.c.name)}</b></td>${st.map(s => { const a = x.rates[s], b = M.portfolio[s]; const cls = a == null || b == null ? '' : a / b < 0.85 ? 'stage-low' : a / b > 1.15 ? 'stage-high' : ''; return `<td class="n ${cls}">${pc(a)}</td>`; }).join('')}<td>${x.bottleneck ? esc(x.bottleneck.label) : '<span class="muted">none</span>'}</td></tr>`).join('');
-  const port = `<tr><td><b>Portfolio</b></td>${st.map(s => `<td class="n"><b>${pc(M.portfolio[s])}</b></td>`).join('')}<td></td></tr>`;
-  const ch = M.list.map(x => { const d = x.last7.regs - x.prev7.regs; return `<tr><td>${esc(x.c.name)}</td><td class="n">${fmt(x.prev7.regs)}</td><td class="n">${fmt(x.last7.regs)}</td><td class="n ${d > 0 ? 'good' : d < 0 ? 'bad' : ''}">${d > 0 ? '+' : ''}${fmt(d)}</td><td class="n">${inr(x.prev7.spend)}</td><td class="n">${inr(x.last7.spend)}</td></tr>`; }).join('');
-  const ev = ['page_visit', 'brochure_download', 'registration_start', 'nurture_email_opened', 'nurture_email_clicked', 'event_question_submitted', 'opted_out'];
-  const eng = M.list.map(x => `<tr><td>${esc(x.c.name)}</td>${ev.map(e => `<td class="n">${fmt(x.eng[e] || 0)}</td>`).join('')}<td class="n">${pc(div(x.eng.opted_out || 0, x.identified))}</td></tr>`).join('');
-  $('#tab-diagnose').innerHTML = `
-  <div class="card" style="margin-bottom:14px"><h3>Where each campaign leaks <small>stage conversion vs portfolio; red = 15%+ below, green = 15%+ above</small></h3><div style="overflow-x:auto"><table><thead><tr><th>Campaign</th>${head}<th>Bottleneck</th></tr></thead><tbody>${rows}${port}</tbody></table></div>
-    <div class="note">Impression, click, session and form-start counts are anonymous platform counts (not unique people), so the first three stages show direction, not exact conversion of individuals.</div></div>
-  <div class="row r2e"><div class="card"><h3>Weekly registrations by campaign</h3><div class="chart-box"><canvas id="cWeekly"></canvas></div></div>
-    <div class="card"><h3>What changed: last 7 days vs previous 7 <small>to ${S.asOf}</small></h3><table><thead><tr><th>Campaign</th><th class="n">Regs prev</th><th class="n">Regs last</th><th class="n">Change</th><th class="n">Spend prev</th><th class="n">Spend last</th></tr></thead><tbody>${ch}</tbody></table></div></div>
-  <div class="card"><h3>Engagement by campaign <small>identified actions, to ${S.asOf}</small></h3><div style="overflow-x:auto"><table><thead><tr><th>Campaign</th>${ev.map(e => `<th class="n">${e.replace(/_/g, ' ')}</th>`).join('')}<th class="n">opt-out rate</th></tr></thead><tbody>${eng}</tbody></table></div></div>`;
-  const wk = {}; const T = M.T;
-  const regMap = {}; for (const r of S.data.registrations) regMap[r.id] = r;
-  const ext = new Set(S.data.people.filter(p => p.person_type === 'external').map(p => p.id));
-  for (const r of S.data.registrations) { if (!ext.has(r.person_id) || ts(r.registered_at) > T) continue; const w = weekStart(istDay(r.registered_at)); (wk[w] ||= {})[r.campaign_id] = ((wk[w] || {})[r.campaign_id] || 0) + 1; }
-  const weeks = Object.keys(wk).sort(); const pal = ['#0D3B66', '#E2602B', '#F4A81D', '#1F9E89', '#5E86B5', '#C8323B', '#8A6FB0', '#6b6b6b', '#B06F00'];
-  chart('cWeekly', { type: 'bar', data: { labels: weeks, datasets: M.list.map((x, i) => ({ label: x.c.name, data: weeks.map(w => wk[w][x.c.id] || 0), backgroundColor: pal[i % pal.length] })) },
-    options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } }, scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, grid: { color: '#eee' } } } } });
-}
-function renderCampaigns(M) {
-  const rows = S.data.campaigns.slice().sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true })).map(c => { const x = M.list.find(y => y.c.id === c.id);
-    return `<tr data-id="${esc(c.id)}"><td><b>${esc(c.id)}</b></td><td><input class="cell" data-f="name" value="${esc(c.name)}"></td><td><input class="cell" data-f="channel" value="${esc(c.channel || '')}"></td><td><input class="cell" data-f="owner" value="${esc(c.owner || '')}"></td>
-    <td><select class="cell" data-f="status">${['active', 'paused', 'stopped', 'planned'].map(s => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
-    <td><input class="cell num" data-f="budget_inr" type="number" value="${c.budget_inr ?? ''}" placeholder="–"></td><td class="n">${inr(x ? x.spend : 0)}</td><td><input class="cell" data-f="notes" value="${esc(c.notes || '')}"></td>
-    <td style="white-space:nowrap"><button class="btn sm" data-save-camp>Save</button> <button class="btn sm g" data-open-daily>Daily data</button> <button class="btn sm r" data-del-camp>Delete</button></td></tr>`; }).join('');
-  const sel = S.sel && S.data.campaigns.find(c => c.id === S.sel);
-  let daily = '';
-  if (sel) {
-    const ds = S.data.daily.filter(d => d.campaign_id === sel.id).sort((a, b) => b.date.localeCompare(a.date));
-    daily = `<div class="card" style="margin-top:14px"><h3>Daily data: ${esc(sel.name)} <small>${ds.length} days · edits update every chart and the copilot</small></h3>
-      <div class="toolbar"><input type="date" id="newDay" class="cell" style="width:160px" value="${S.asOf}"><button class="btn sm o" id="addDay">Add day</button><span class="muted">Spend is net INR for that day.</span></div>
-      <div style="max-height:420px;overflow:auto"><table><thead><tr><th>Date</th><th class="n">Impressions</th><th class="n">Clicks</th><th class="n">Reach</th><th class="n">Sessions</th><th class="n">Form starts</th><th class="n">Spend ₹</th><th></th></tr></thead><tbody>
-      ${ds.map(d => `<tr data-did="${esc(d.id)}"><td style="white-space:nowrap">${d.date}</td>${['impressions', 'clicks', 'reach', 'sessions', 'reg_starts', 'spend_inr'].map(f => `<td><input class="cell num" type="number" data-f="${f}" value="${d[f] ?? 0}"></td>`).join('')}<td style="white-space:nowrap"><button class="btn sm" data-save-day>Save</button> <button class="btn sm r" data-del-day>×</button></td></tr>`).join('')}</tbody></table></div></div>`;
+  document.body.dataset.env = S.env;
+  document.querySelectorAll('[data-env]').forEach(b => b.classList.toggle('on', b.dataset.env === S.env));
+  const cur = S.tab[S.env];
+  $('#tabs').innerHTML = TABS[S.env].map(([k, l]) => `<button data-tab="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('');
+  const a = $('#asof'); a.value = asOf(); a.min = S.env === 'ops2027' ? '2026-11-01' : '2025-01-15'; a.max = S.env === 'ops2027' ? '2026-12-14' : '2025-04-20';
+  $('#quick').innerHTML = S.env === 'ops2027' ? [['2026-11-30', 'End Nov'], ['2026-12-07', 'Pilot week'], ['2026-12-14', 'Pilot gate']].map(([d, l]) => `<button data-date="${d}">${l}</button>`).join('')
+    : [['2025-03-14', '14 Mar'], ['2025-03-15', 'Targets revised'], ['2025-04-11', 'Fest eve'], ['2025-04-12', 'Day 1'], ['2025-04-20', 'Final']].map(([d, l]) => `<button data-date="${d}">${l}</button>`).join('');
+  if (S.env === 'ops2027') {
+    const M = S.M = RG.ops.compute(S.ws, S.ws.asOf);
+    $('#mode').innerHTML = `<span class="badge sim">SIMULATED 2027 OPERATIONS</span> Rangmela ’27, Kolkata, 26–28 Mar 2027 · campaign data is a labelled simulation from 1 Nov to 14 Dec 2026 · as of end of <b>${S.ws.asOf}</b> (IST) · ${S.persist === 'supabase' ? 'saved to Supabase' : 'saved in this browser'}, sandbox <code>${esc(S.sandbox.slice(-6))}</code> · updated ${esc(String(S.ws.updated_at).slice(0, 16).replace('T', ' '))} UTC`;
+    ({ command: renderCommand, campaigns: renderOpsCampaigns, simulator: renderSimulator, tasks: renderTasks, plan: renderPlan }[cur])(M);
+  } else {
+    const M = S.HM = RG.hist.compute(S.hist, S.histAsOf);
+    $('#mode').innerHTML = `<span class="badge src">ORIGINAL 2025 SOURCE DATA</span> CampusFest 2025, 12–13 Apr 2025 · RISA Labs Attendee Dataset, read-only · as of end of <b>${S.histAsOf}</b> (IST) · phase: <b>${{ pre: 'before the fest', during: 'fest days', post: 'after the fest' }[M.phase]}</b> · target version: <b>${esc(M.target ? M.target.version : 'none yet')}</b>`;
+    ({ overview: renderHistOverview, diagnose: renderHistDiagnose, hcampaigns: renderHistCampaigns, data: renderHistData }[cur])(M);
   }
-  $('#tab-campaigns').innerHTML = `<div class="card"><h3>Campaigns <small>edit owner, status, budget or notes, then Save; status “paused/stopped” changes the call</small></h3>
-    <div class="toolbar"><button class="btn o" id="addCamp">+ New campaign</button><span class="muted">Budget is the planned allocation; spend comes from daily data.</span></div>
-    <div style="overflow-x:auto"><table><thead><tr><th>ID</th><th>Name</th><th>Channel</th><th>Owner</th><th>Status</th><th class="n">Budget ₹</th><th class="n">Spend to date</th><th>Notes</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>${daily}`;
+  document.querySelectorAll('.tab').forEach(s => s.classList.remove('on')); $('#view').classList.add('on');
 }
-function renderTasks(M) {
-  const camps = Object.fromEntries(S.data.campaigns.map(c => [c.id, c.name]));
-  const col = (k, title) => { const items = S.data.tasks.filter(t => (t.status || 'todo') === k).sort((a, b) => String(a.due || '9').localeCompare(String(b.due || '9')));
-    return `<div class="col"><h4>${title} <span class="pill">${items.length}</span></h4>${items.map(t => `<div class="task" data-tid="${esc(t.id)}"><div class="t">${esc(t.title)} ${t.source === 'copilot' ? '<span class="ai">· from Copilot</span>' : ''}</div>
-      <div class="meta">${esc(t.owner || 'unassigned')} · due <span class="${t.due && t.due < S.asOf && k !== 'done' ? 'overdue' : ''}">${esc(t.due || '–')}</span> · ${esc(t.priority || 'medium')}${t.campaign_id ? ' · ' + esc(camps[t.campaign_id] || t.campaign_id) : ''}</div>
-      ${t.notes ? `<div class="muted">${esc(t.notes)}</div>` : ''}<div style="margin-top:6px">${k !== 'todo' ? '<button class="btn sm g" data-move="-1">◀</button> ' : ''}${k !== 'done' ? '<button class="btn sm g" data-move="1">▶</button> ' : ''}<button class="btn sm g" data-edit-task>Edit</button> <button class="btn sm r" data-del-task>Delete</button></div></div>`).join('') || '<div class="muted">Nothing here.</div>'}</div>`; };
-  const open = S.data.tasks.filter(t => t.status !== 'done'); const overdue = open.filter(t => t.due && t.due < S.asOf).length;
-  $('#tab-tasks').innerHTML = `<div class="toolbar"><button class="btn o" id="addTask">+ New task</button><span class="muted">${open.length} open · ${overdue} overdue as of ${S.asOf}. Tasks created by the Copilot are tagged.</span></div>
-    <div class="board">${col('todo', 'To do')}${col('doing', 'In progress')}${col('done', 'Done')}</div>`;
-}
-function renderSettings(M) {
-  const tg = S.data.targets.slice().sort((a, b) => ts(a.effective_at) - ts(b.effective_at));
-  const act = S.data.activity.slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 15);
-  $('#tab-settings').innerHTML = `<div class="row r2e"><div class="card"><h3>Targets and approved budget <small>the version in force on the as-of date is used</small></h3>
-    <table><thead><tr><th>Version</th><th>Effective (IST)</th><th class="n">Identified</th><th class="n">Registrations</th><th class="n">Visitors</th><th class="n">Budget ₹</th><th></th></tr></thead><tbody>
-    ${tg.map(t => `<tr data-tgid="${esc(t.id)}"><td><input class="cell" data-f="version" value="${esc(t.version || '')}"></td><td><input class="cell" type="date" data-f="effective_at" value="${istDay(t.effective_at)}"></td>
-      ${['identified_goal', 'registration_goal', 'visitors_goal', 'budget_inr'].map(f => `<td><input class="cell num" type="number" data-f="${f}" value="${t[f] ?? ''}"></td>`).join('')}<td><button class="btn sm" data-save-tg>Save</button></td></tr>`).join('')}</tbody></table>
-    <div class="toolbar" style="margin-top:10px"><button class="btn g sm" id="addTarget">+ New target version</button></div></div>
-    <div class="card"><h3>Data</h3><p class="muted">Mode: <b>${S.mode === 'supabase' ? 'Supabase (shared, persistent for everyone)' : 'this browser only (localStorage)'}</b>. Source: CampusFest 2025 attendee dataset, duplicates removed by stable ID, all times IST.</p>
-    <p class="muted">Counts loaded: ${fmt(S.data.people.length)} people · ${fmt(S.data.registrations.length)} registrations · ${fmt(S.data.reg_history.length)} status versions · ${fmt(S.data.checkins.length)} check-in events · ${fmt(S.data.daily.length)} campaign-days.</p>
-    <button class="btn r" id="resetData">Reset to the original 2025 dataset</button><div class="note">Restores campaigns, targets, daily data and the sample tasks; removes your edits.</div>
-    <h3 style="margin-top:16px">Recent changes</h3>${act.length ? act.map(a => `<div class="muted">${esc(String(a.at).slice(0, 16).replace('T', ' '))} · <b>${esc(a.kind)}</b> · ${esc(a.detail)}</div>`).join('') : '<div class="muted">No edits yet.</div>'}</div></div>`;
+function chart(id, cfg) { if (S.charts[id]) S.charts[id].destroy(); const el = document.getElementById(id); if (!el || !window.Chart) return; S.charts[id] = new Chart(el, cfg); }
+if (window.Chart) { Chart.defaults.font.family = 'Poppins, system-ui, sans-serif'; Chart.defaults.color = '#4a4a4a'; Chart.defaults.animation = false; }
+const CAP_KEYS = ['budget_limit', 'beds_per_night', 'bed_use', 'stay_two_nights', 'stay_fri_only', 'stay_sat_only', 'outstation_share', 'venue_capacity', 'peak_day_share'];
+const capOf = A => Object.fromEntries(CAP_KEYS.map(k => [k, A[k]]));
+const info = key => `<button class="info" data-explain="${key}" title="How is this calculated?" aria-label="How is this calculated?">i</button>`;
+function tile(label, big, sub, key, cls = '') { return `<div class="card kpi ${cls}"><div class="label">${label} ${key ? info(key) : ''}</div><div class="big">${big}</div><div class="sub">${sub || ''}</div></div>`; }
+function bar(v, goal, cls) { const r = goal ? Math.min(1, v / goal) : 0; return `<div class="bar"><i class="${cls}" style="width:${(r * 100).toFixed(1)}%"></i></div>`; }
+
+// ---------------- explainability ----------------
+function explain(key) {
+  const M = S.M, H = S.HM, P = M && M.plan; const A = S.ws.assumptions;
+  const E = {
+    forecast: ['Projected verified attendees (forecast, not actual)', `Σ campaign forecasts + kept walk-ins − overlap − bed cap = ${fmt(M.forecast.core_attendees)} + ${fmt(M.forecast.idea_attendees)} − ${fmt(-M.forecast.overlap)} − ${fmt(-M.forecast.capacity_cut)} = <b>${fmt(M.forecast.projected_attendees)}</b>`,
+      'SIMULATED 2027 campaign data + plan model', `1 Nov – ${M.asOf}`, ['Campaign forecast = plan registrations × (1 + (performance index − 1) × signal weight) × show-up. Signal weight = share of the campaign already run ÷ 30% (0.25–1), so early noise is shrunk toward plan.', 'Show-up per campaign = 2025 registered→attended for the matching channel (D).', `Overlap ${pc(A.overlap)} of new-initiative attendees (A).`, 'No attendance exists before 26 Mar 2027; this is an estimate.']],
+    unique: ['Unique registrations to date', `gross ${fmt(M.totals.registrations_gross)} − duplicates ${fmt(M.totals.duplicate_registrations)} = <b>${fmt(M.totals.unique_registrations)}</b>; pace = gross ÷ expected by now (${fmt(M.totals.expected_gross_by_now)}) = ${pc(M.totals.pace_vs_plan)}`, 'SIMULATED weekly campaign records', `1 Nov – ${M.asOf}`, ['Duplicate = a registration by someone already registered through another campaign.', 'Expected by now = Σ plan registrations × each campaign’s planned schedule share at this date.']],
+    budget: ['Marketing budget', `spent ${inr(M.budget.spent)} of ${inr(M.budget.limit)} limit; planned festival cash ${inr(M.budget.festival_cash_planned)}; contingency ${inr(M.budget.contingency)}`, 'SIMULATED spend + plan budget lines', `1 Nov – ${M.asOf}`, ['Only festival cash counts against the ₹3L limit. Sponsor cash and mall barter are tracked separately and never counted as secured unless signed.']],
+    beds: ['Busiest-night beds', `outstation guests ${fmt(M.forecast.outstation)} × bed use ${A.bed_use} × busiest-night share ${pc(P.capacity.peak_share)} vs ${fmt(A.beds_per_night)} beds`, 'Plan model + forecast', 'Fri 26 & Sat 27 Mar 2027', [`Stay mix (A): ${pc(A.stay_two_nights)} Fri+Sat, ${pc(A.stay_fri_only)} Fri only, ${pc(A.stay_sat_only)} Sat only.`, 'Every two-night guest occupies the busiest night, so beds × nights ÷ 2 overstates capacity.']],
+    h_visitors: ['Verified external attendees', `distinct external person_id with ≥1 check-in where result = admitted AND verification = verified, occurred_at ≤ end of ${H && H.asOf} IST = <b>${fmt(H && H.tot.visitors)}</b>`, 'Check-ins + People (original dataset)', `to ${H && H.asOf}`, ['Repeat admissions and both fest days count once per person.', 'Internal, staff and test identities excluded.', 'Walk-ins without a registration are included; check-ins with no campaign are reported as unattributed.']],
+    h_spend: ['Net marketing spend', `posted debits ${inr(H && H.tot.debits)} − credits ${inr(H && H.tot.credits)} = <b>${inr(H && H.tot.spend)}</b>`, 'Daily Marketing (ledger net of credits; drafts excluded at source)', `activity_date ≤ ${H && H.asOf}`, ['Repeated activity_id rows counted once.', 'Credits are posted on their own date, which is why the final figure is lower than on 11 Apr.']],
+    h_regs: ['Unique registered people', `distinct external person_id with registered_at ≤ end of day = <b>${fmt(H && H.tot.registrations)}</b> (from ${fmt(H && H.tot.registration_records)} registration records)`, 'Registrations', `to ${H && H.asOf}`, ['A second registration by the same person is not a new person.']],
+    h_confirmed: ['Confirmed registrations', `registrations whose latest status version (effective_at ≤ end of day) is confirmed = <b>${fmt(H && H.tot.confirmed_registrations)}</b>`, 'Registration History', `to ${H && H.asOf}`, ['Cancelled then reconfirmed resolves to the latest version.', 'History IDs repeated by import retries are counted once.']],
+    h_cpa: ['Cost per attendee', `overall: ${inr(H && H.tot.spend)} ÷ ${fmt(H && H.tot.visitors)} = ${H && H.cost_per_verified_attendee ? '₹' + H.cost_per_verified_attendee.toFixed(2) : '–'}; attributed: ÷ ${fmt(H && H.tot.campaign_visitors)} campaign-attributed = ${H && H.cost_per_attributed_attendee ? '₹' + H.cost_per_attributed_attendee.toFixed(2) : '–'}`, 'Daily Marketing + Check-ins', `to ${H && H.asOf}`, ['Attribution = campaign recorded on the check-in (source relationship, not proof of causal impact).']],
+  };
+  const e = E[key]; if (!e) return;
+  modal(`<h3>${e[0]}</h3><p class="formula">${e[1]}</p><p><b>Source:</b> ${e[2]}<br><b>Date range:</b> ${e[3]}</p><ul>${e[4].map(x => `<li>${x}</li>`).join('')}</ul><div class="toolbar"><button class="btn g" data-close>Close</button></div>`);
 }
 
-// ---------- modal & events ----------
+// ---------------- 2027: command center ----------------
+function renderCommand(M) {
+  const F = M.forecast, T = M.totals, P = M.plan, A = S.ws.assumptions;
+  const onTrack = F.projected_attendees >= 3000;
+  const peak = Math.round(Math.min(F.outstation, P.capacity.max_guests_by_peak_night) * A.bed_use * P.capacity.peak_share);
+  const alerts = M.list.filter(x => ['STOP', 'CHANGE'].includes(x.decision)).sort((a, b) => (a.decision === 'STOP' ? 0 : 1) - (b.decision === 'STOP' ? 0 : 1));
+  const tasks = S.ws.tasks.filter(t => t.status !== 'done' && (t.priority === 'high' || (t.due && t.due < M.asOf))).sort((a, b) => String(a.due).localeCompare(String(b.due)));
+  const drivers = M.list.slice().sort((a, b) => b.forecast_att - a.forecast_att).slice(0, 5);
+  const S3 = RG.plan.scenarios(capOf(A));
+  $('#view').innerHTML = `
+  <div class="answer ${onTrack ? 'ok' : 'risk'}"><div><div class="q">Are we on track for 3,000 verified attendees?</div>
+    <div class="a">${onTrack ? 'Yes, on forecast' : 'At risk'}: <b>${fmt(F.projected_attendees)}</b> projected vs <b>3,000</b> committed (${F.gap_to_commit >= 0 ? '+' : ''}${fmt(F.gap_to_commit)}). Stretch ${fmt(F.stretch_target)} is ${fmt(F.stretch_target - F.projected_attendees)} away.</div>
+    <div class="muted">Forecast from simulated campaign data, not actual attendance (the fest is 26–28 Mar 2027). ${info('forecast')}</div></div>
+    </div>
+  <div class="row r4">
+    ${tile('Projected attendees', fmt(F.projected_attendees), `${bar(F.projected_attendees, F.stretch_target, onTrack ? 'good' : 'bad')}commit 3,000 · stretch ${fmt(F.stretch_target)} · downside ${fmt(S3.downside.funnel.projected_attendees)}`, 'forecast')}
+    ${tile('Unique registrations', fmt(T.unique_registrations), `${bar(T.registrations_gross, T.expected_gross_by_now, T.pace_vs_plan >= 0.95 ? 'good' : 'warn')}pace <b>${pc(T.pace_vs_plan)}</b> of plan · ${fmt(T.duplicate_registrations)} duplicates removed · ${fmt(T.confirmed)} confirmed`, 'unique')}
+    ${tile('Budget spent', inr(M.budget.spent), `${bar(M.budget.spent, M.budget.limit, 'neutral')}${inr(M.budget.remaining_vs_limit)} left of ${inr(M.budget.limit)} · ₹${fmt(T.cost_per_registration)}/registration · contingency ${inr(M.budget.contingency)}`, 'budget')}
+    ${tile('Busiest-night beds', `${fmt(peak)} / ${fmt(A.beds_per_night)}`, `${bar(peak, A.beds_per_night, peak > A.beds_per_night ? 'bad' : 'good')}${fmt(F.outstation)} outstation guests forecast · bed cap ${F.capacity_cut ? '−' + fmt(-F.capacity_cut) : 'not binding'}`, 'beds')}
+  </div>
+  <div class="row r2">
+    <div class="card"><h3>Decisions needed now <small>computed from the slide-3 thresholds</small></h3>
+      ${alerts.length ? alerts.map(x => `<div class="decision">${chip(x.decision)} <b>${esc(x.name)}</b> <span class="muted">· ${esc(x.owner)}</span><div class="reason">${x.reasons.map(esc).join(' · ')}</div>
+        <div class="reason">Rule: ${esc(x.decision === 'STOP' ? x.thresholds.stop : x.thresholds.change)}</div>
+        <div class="toolbar"><button class="btn sm g" data-open-camp="${x.id}">Open campaign</button><button class="btn sm o" data-ask="Why is ${esc(x.name)} underperforming, and what should we do?">Ask Copilot why</button></div></div>`).join('') : '<div class="muted">No campaign is below a change or stop line.</div>'}</div>
+    <div class="card"><h3>What the team should do next</h3>
+      ${nextActions(M).map(a => `<div class="next">→ ${a}</div>`).join('')}
+      <h3 style="margin-top:14px">Overdue and high-priority tasks</h3>
+      ${tasks.length ? tasks.map(t => `<div class="next ${t.due && t.due < M.asOf ? 'overdue' : ''}"><b>${esc(t.title)}</b> <span class="muted">· ${esc(t.owner)} · due ${esc(t.due)} · ${statusLabel(t.status)}${t.due && t.due < M.asOf ? ' · OVERDUE' : ''}</span></div>`).join('') : '<div class="muted">None.</div>'}</div>
+  </div>
+  <div class="row r2">
+    <div class="card"><h3>Forecast build-up <small>committed vs forecast vs actual</small></h3><div class="chart-box"><canvas id="cWaterfall"></canvas></div>
+      <table class="compact"><tbody><tr><td>Committed target</td><td class="n">3,000</td></tr><tr><td>Forecast (simulated tracking)</td><td class="n"><b>${fmt(F.projected_attendees)}</b></td></tr><tr><td>Plan base / stretch / downside</td><td class="n">${fmt(P.funnel.projected_attendees)} / ${fmt(S3.stretch.funnel.projected_attendees)} / ${fmt(S3.downside.funnel.projected_attendees)}</td></tr><tr><td>Actual verified attendees</td><td class="n muted">none yet: fest 26–28 Mar 2027</td></tr><tr><td>2025 benchmark (D)</td><td class="n">2,050 attendees · ₹133.66 each</td></tr></tbody></table></div>
+    <div class="card"><h3>Registrations vs plan pace <small>cumulative gross registrations, weekly</small></h3><div class="chart-box"><canvas id="cPace27"></canvas></div>
+      <div class="note">26 Feb gate: ≥ ${fmt(P.pace_gate_26feb)} unique registrations (54% of ${fmt(P.funnel.unique_registrations)}; in 2025, 46% of registrations came in the last 4 weeks (D)).</div></div>
+  </div>
+  <div class="card"><h3>Campaigns driving growth <small>forecast attendees, with decision state; click a row for detail</small></h3>${opsTable(M)}</div>`;
+  const wf = [['Core channels + walk-ins', F.core_attendees], ['New initiatives', F.idea_attendees], ['Overlap', F.overlap], ['Bed cap', F.capacity_cut]];
+  let run = 0; const bars = wf.map(([l, v]) => { const s = run; run += v; return [l, Math.min(s, run), Math.max(s, run), v]; });
+  chart('cWaterfall', { type: 'bar', data: { labels: wf.map(x => x[0]).concat('Forecast', 'Commit'), datasets: [{ data: bars.map(b => [b[1], b[2]]).concat([[0, F.projected_attendees], [0, 3000]]), backgroundColor: ['#0D3B66', '#1E5288', '#C8323B', '#C8323B', '#E2602B', '#9AA5B1'] }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => { const i = c.dataIndex; return i < 4 ? `${wf[i][1] >= 0 ? '+' : ''}${fmt(wf[i][1])}` : fmt(c.raw[1]); } } } }, scales: { y: { beginAtZero: true, grid: { color: '#eee' } }, x: { grid: { display: false } } } } });
+  const weeks = [...new Set(S.ws.weekly.map(w => w.week))].sort().filter(w => w <= M.asOf);
+  let c = 0; const act = weeks.map(w => (c += S.ws.weekly.filter(r => r.week === w).reduce((a, r) => a + r.registrations, 0)));
+  const plan = weeks.map(w => Math.round(M.list.reduce((a, x) => a + (x.c.status === 'planned' ? 0 : x.plan_regs * (RG.ops.expectedShare(x.c, addDays(w, 6)) || 0)), 0)));
+  chart('cPace27', { type: 'line', data: { labels: weeks.map(w => 'wk of ' + w.slice(5)), datasets: [{ label: 'Actual (simulated)', data: act, borderColor: '#0D3B66', borderWidth: 2.5, pointRadius: 3 }, { label: 'Plan pace', data: plan, borderColor: '#E2602B', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0 }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, grid: { color: '#eee' } }, x: { grid: { display: false } } } } });
+}
+function nextActions(M) {
+  const out = [];
+  for (const x of M.list) {
+    if (x.decision === 'STOP' && x.initiative === 'tour') out.push(`<b>Cancel ${esc(x.name.replace('City Tour · ', '').replace(' (pilot)', ''))} region</b>; move its ${inr(x.budget_inr)} to the best performer (${x.reasons[0]}).`);
+    else if (x.decision === 'STOP') out.push(`<b>Stop ${esc(x.name)}</b>: ${esc(x.reasons[0])}.`);
+    else if (x.decision === 'CHANGE') out.push(`<b>Change ${esc(x.name)}</b> (${esc(x.owner)}): ${esc(x.reasons[0])}.`);
+    else if (x.decision === 'SCALE' && x.initiative === 'tour') out.push(`<b>${esc(x.name)} cleared the gate</b>: count it toward running the other 9 cities.`);
+  }
+  const rest = M.list.find(x => x.id === 'T-REST'); if (rest && rest.index != null) out.push(`City Tour: the pilot average index is ${U.r3(rest.index)}, so the 9 later cities are forecast at ${fmt(rest.forecast_att)} attendees vs ${fmt(rest.plan_att)} planned.`);
+  if (M.totals.pace_vs_plan != null && M.totals.pace_vs_plan < 0.9) out.push(`Registrations are at ${pc(M.totals.pace_vs_plan)} of plan pace: move budget to the highest-scoring initiative.`);
+  return out.slice(0, 6);
+}
+function opsTable(M) {
+  return `<div style="overflow-x:auto"><table class="click"><thead><tr><th>Campaign</th><th>Owner</th><th>Decision</th><th class="n">Spend</th><th class="n">Regs</th><th class="n">Confirmed</th><th class="n">₹/reg</th><th class="n">Plan att.</th><th class="n">Forecast att.</th><th class="n">Actual att.</th></tr></thead><tbody>
+  ${M.list.map(x => `<tr data-open-camp="${x.id}"><td><b>${esc(x.name)}</b><div class="muted">${esc(x.kpi_label || '')}</div></td><td>${esc(x.owner)}</td><td>${chip(x.decision)}<div class="reason">${x.reasons.map(esc).join(' · ')}</div></td>
+    <td class="n">${inr(x.spend)}</td><td class="n">${fmt(x.registrations)}</td><td class="n">${fmt(x.confirmed)}</td><td class="n">${x.cpr ? inr(x.cpr) : '–'}</td><td class="n">${fmt(x.plan_att)}</td><td class="n"><b>${fmt(x.forecast_att)}</b></td><td class="n muted">n/a yet</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+// ---------------- 2027: campaigns + detail ----------------
+function renderOpsCampaigns(M) {
+  $('#view').innerHTML = `<div class="card"><h3>Campaign intelligence <small>${S.ws.label}</small></h3>
+    <div class="toolbar"><button class="btn o" id="addCamp27">+ New campaign</button><span class="muted">Click a campaign to see its thresholds, weekly data (editable), tasks and experiment. Every edit recalculates the decision, forecast, rankings and the Copilot’s data.</span></div>${opsTable(M)}</div>
+  <div class="card"><h3>Experiment thresholds in force <small>from slide 3; ranges do not overlap; minimum samples stop premature calls</small></h3><table><thead><tr><th>Measure</th><th>SCALE</th><th>CHANGE</th><th>STOP</th><th>Minimum sample before any call</th></tr></thead><tbody>
+    ${Object.entries(RG.THRESHOLDS).map(([k, t]) => `<tr><td><b>${esc(RG.KPI[k].label)}</b></td><td>${esc(t.scale)}</td><td>${esc(t.change)}</td><td>${esc(t.stop)}</td><td>${esc(t.min_sample)}</td></tr>`).join('')}</tbody></table>
+    <div class="note">Below the minimum sample the state is INSUFFICIENT DATA, never STOP. MONITOR = enough data, no rule triggered (or campaign paused).</div></div>`;
+}
+const UNIT = { reg_rate: ['Contacts sent', null], gsec: ['Colleges contacted', 'Colleges replied'], per_amb: ['Active ambassadors', null], tour_city: ['Round entries', null], per_reel: ['Reels posted', null], cpr: [null, null] };
+function openCampaign(id) {
+  const M = S.M || RG.ops.compute(S.ws); const x = M.list.find(y => y.id === id); if (!x) return; const c = x.c; const u = UNIT[c.kpi] || [null, null];
+  const tasks = S.ws.tasks.filter(t => t.campaign_id === id);
+  const rows = S.ws.weekly.filter(w => w.campaign_id === id).sort((a, b) => a.week.localeCompare(b.week));
+  const cols = [['spend_inr', 'Spend ₹'], ['registrations', 'Regs'], ['duplicates', 'Dups'], ['confirmed', 'Confirmed']].concat(u[0] ? [['units', u[0]]] : []).concat(u[1] ? [['units2', u[1]]] : []).concat(c.kpi === 'gsec' ? [['students', 'Students committed']] : []);
+  modal(`<div class="detail"><h3>${esc(c.name)} ${chip(x.decision)}</h3><div class="muted">${esc(c.id)} · owner ${esc(c.owner)} · ${esc(c.start)} → ${esc(c.end)} · status ${esc(c.status)} · <span class="badge sim">SIMULATED DATA</span></div>
+    <div class="grid2"><div><p><b>Objective:</b> ${esc(c.objective)}<br><b>Audience:</b> ${esc(c.audience)}<br><b>Risks:</b> ${esc(c.risks || '–')}<br><b>Dependencies:</b> ${esc(c.dependencies || '–')}<br><b>Experiment:</b> ${esc(c.experiment || '–')}</p>
+      <p><b>Why ${esc(x.decision)}:</b> ${x.reasons.map(esc).join(' · ')}</p>
+      <table class="compact"><tbody><tr><td>SCALE</td><td>${esc(x.thresholds.scale)}</td></tr><tr><td>CHANGE</td><td>${esc(x.thresholds.change)}</td></tr><tr><td>STOP</td><td>${esc(x.thresholds.stop)}</td></tr><tr><td>Min. sample</td><td>${esc(x.thresholds.min_sample)}</td></tr></tbody></table></div>
+    <div><table class="compact"><tbody><tr><td>Budget (festival cash)</td><td class="n">${inr(x.budget_inr)}</td></tr><tr><td>Spend to date</td><td class="n">${inr(x.spend)}</td></tr><tr><td>Registrations / unique</td><td class="n">${fmt(x.registrations)} / ${fmt(x.unique_registrations)}</td></tr><tr><td>Confirmed (${pc(x.confirm_rate)})</td><td class="n">${fmt(x.confirmed)}</td></tr>
+      <tr><td>Cost per registration</td><td class="n">${x.cpr ? inr(x.cpr) : '–'} (plan ${x.plan_cpr ? inr(x.plan_cpr) : '–'})</td></tr><tr><td>Plan registrations → attendees</td><td class="n">${fmt(x.plan_regs)} → ${fmt(x.plan_att)} (show-up ${pc(c.show)})</td></tr>
+      <tr><td>Forecast attendees</td><td class="n"><b>${fmt(x.forecast_att)}</b></td></tr><tr><td colspan="2" class="muted">${esc(x.forecast_basis)}</td></tr><tr><td>Actual attendees</td><td class="n muted">not available before the fest</td></tr>
+      ${c.sponsor ? `<tr><td>Sponsor</td><td class="n">${esc(c.sponsor.name)}: ${inr(c.sponsor.cash)}, <b>${esc(c.sponsor.status)}</b>${c.sponsor.status !== 'signed' ? ' (not counted as secured)' : ''}</td></tr>` : ''}</tbody></table></div></div>
+    <h4>Edit campaign</h4><form id="campEdit" class="inline"><label>Owner <input class="cell" name="owner" value="${esc(c.owner)}"></label><label>Status <select class="cell" name="status">${['active', 'paused', 'stopped', 'planned'].map(s => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label>Budget ₹ <input class="cell num" type="number" name="budget_inr" value="${c.budget_inr}"></label><label>Plan regs <input class="cell num" type="number" name="plan_regs" value="${c.plan_regs}"></label><button class="btn sm o">Save campaign</button></form>
+    <h4>Weekly performance <small>edit and save to update every metric</small></h4><div style="overflow-x:auto"><table class="compact" id="wkTable"><thead><tr><th>Week of</th>${cols.map(([, l]) => `<th class="n">${l}</th>`).join('')}<th></th></tr></thead><tbody>
+      ${rows.map(r => `<tr data-wid="${esc(r.id)}"><td>${esc(r.week)}</td>${cols.map(([f]) => `<td><input class="cell num" type="number" data-f="${f}" value="${r[f] ?? 0}"></td>`).join('')}<td><button class="btn sm" data-save-week>Save</button></td></tr>`).join('') || `<tr><td colspan="${cols.length + 2}" class="muted">No data yet.</td></tr>`}</tbody></table></div>
+    <div class="toolbar"><input type="date" class="cell" id="newWeek" style="width:160px" value="${weekStart(S.ws.asOf)}"><button class="btn sm g" id="addWeek" data-cid="${esc(id)}">Add week</button></div>
+    <h4>Related tasks</h4>${tasks.length ? tasks.map(t => `<div class="next"><b>${esc(t.title)}</b> <span class="muted">· ${esc(t.owner)} · due ${esc(t.due)} · ${statusLabel(t.status)}</span></div>`).join('') : '<div class="muted">No tasks linked.</div>'}
+    <div class="toolbar"><button class="btn sm o" data-new-task-for="${esc(id)}">+ Task for this campaign</button><button class="btn sm g" data-ask="Why is ${esc(c.name)} at ${esc(x.decision)}? Compare with the previous week.">Ask Copilot</button><button class="btn g" data-close>Close</button></div></div>`);
+  $('#campEdit').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); Object.assign(c, { owner: f.owner, status: f.status, budget_inr: Number(f.budget_inr) || 0, plan_regs: Number(f.plan_regs) || 0 }); await commit('campaign updated', `${c.name}: ${f.status}, ${f.owner}, budget ₹${f.budget_inr}, plan ${f.plan_regs}`); openCampaign(id); toast('Campaign saved; analytics recalculated'); };
+}
+
+// ---------------- 2027: simulator ----------------
+const SIM_GROUPS = [['Budget and core', ['budget_limit', 'core_haircut', 'retarget_share', 'retarget_inr']], ['1 · Past-visitor win-back', ['past_visitors', 'past_reg_rate', 'past_inr', 'past_show']], ['2 · GSec contingents', ['colleges', 'college_confirm', 'group_size', 'gsec_inr', 'gsec_show']],
+  ['3 · Campus ambassadors', ['ambassadors', 'regs_per_amb', 'amb_inr', 'amb_show']], ['4 · City Tour', ['tour_cities', 'entries_per_city', 'tour_reg_rate', 'tour_show', 'tour_sponsor_secured', 'tour_fallback_entries', 'tour_festival_cash']], ['5 · Creator reels', ['creators', 'regs_per_reel', 'reel_show']],
+  ['Overlap and capacity', ['overlap', 'outstation_share', 'beds_per_night', 'bed_use', 'stay_two_nights', 'stay_fri_only', 'stay_sat_only', 'venue_capacity']]];
+const pickAssump = A => Object.fromEntries(Object.keys(RG.PRESETS.base).filter(k => k !== 'label').map(k => [k, A[k]]));
+function renderSimulator() {
+  if (!S.sim) S.sim = { ...S.ws.assumptions };
+  const before = RG.plan.model(S.ws.assumptions), after = RG.plan.model(S.sim);
+  const changed = Object.keys(RG.PRESETS.base).filter(k => k !== 'label' && S.sim[k] !== S.ws.assumptions[k]);
+  const drivers = changed.map(k => { const one = RG.plan.model({ ...S.ws.assumptions, [k]: S.sim[k] }); return [k, one.funnel.projected_attendees - before.funnel.projected_attendees, one.budget.festival_cash - before.budget.festival_cash]; }).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const sc = RG.plan.scenarios(capOf(S.sim));
+  const row = (l, f, money) => { const a = f(before), b = f(after), d = b - a; return `<tr><td>${l}</td><td class="n">${money ? inr(a) : fmt(a)}</td><td class="n"><b>${money ? inr(b) : fmt(b)}</b></td><td class="n ${d > 0 ? 'good' : d < 0 ? 'bad' : ''}">${d ? (d > 0 ? '+' : '') + (money ? inr(d) : fmt(d)) : '–'}</td></tr>`; };
+  const opts = S.M.list.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+  $('#view').innerHTML = `<div class="row r2e"><div class="card"><h3>Assumptions <small>edit any input; results follow the documented model in engine.js</small></h3>
+    <div class="toolbar">${['downside', 'base', 'stretch'].map(k => `<button class="btn sm ${k === 'base' ? 'o' : 'g'}" data-preset="${k}">Load ${k}</button>`).join('')}<button class="btn sm g" data-preset="saved">Back to saved plan</button></div>
+    ${SIM_GROUPS.map(([g, ks]) => `<fieldset><legend>${g}</legend>${ks.map(k => `<label class="as"><span>${esc(RG.ASSUMPTION_META[k][0])}<small>${esc(RG.ASSUMPTION_META[k][1])}</small></span><input class="cell num ${S.sim[k] !== S.ws.assumptions[k] ? 'chg' : ''}" type="number" step="any" data-as="${k}" value="${S.sim[k]}"></label>`).join('')}</fieldset>`).join('')}</div>
+  <div><div class="card"><h3>Before → after</h3><table><thead><tr><th></th><th class="n">Saved plan</th><th class="n">This scenario</th><th class="n">Change</th></tr></thead><tbody>
+    ${row('Gross registrations', m => m.funnel.gross_registrations)}${row('− Duplicate registrations', m => m.funnel.duplicate_registrations)}${row('Unique registrations', m => m.funnel.unique_registrations)}${row('Confirmed registrations', m => m.funnel.confirmed_registrations)}
+    ${row('Attendees before overlap', m => m.funnel.projected_attendees_before_overlap)}${row('− Overlap', m => m.funnel.overlap_attendees)}${row('− Bed cap', m => m.funnel.capacity_cut)}${row('<b>Projected attendees</b>', m => m.funnel.projected_attendees)}
+    ${row('Busiest-night beds used', m => Math.max(m.capacity.night_fri, m.capacity.night_sat))}${row('Festival cash', m => m.budget.festival_cash, true)}${row('Contingency vs limit', m => m.budget.contingency, true)}${row('Cash per attendee', m => m.budget.cost_per_attendee, true)}</tbody></table>
+    <div class="note">${after.budget.contingency < 0 ? '<b class="bad">Over the budget limit.</b> ' : ''}${after.funnel.projected_attendees < 3000 ? '<b class="bad">Below the 3,000 commitment.</b> ' : ''}${after.capacity.venue_ok ? '' : '<b class="bad">Busiest day exceeds venue capacity.</b>'}</div>
+    <h4>What drove the change</h4>${drivers.length ? `<table class="compact"><tbody>${drivers.map(([k, d, b]) => `<tr><td>${esc(RG.ASSUMPTION_META[k][0])}: ${S.ws.assumptions[k]} → <b>${S.sim[k]}</b></td><td class="n ${d > 0 ? 'good' : d < 0 ? 'bad' : ''}">${d > 0 ? '+' : ''}${fmt(d)} attendees</td><td class="n">${b ? (b > 0 ? '+' : '') + inr(b) : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">No change yet. Edit an assumption.</div>'}
+    <div class="toolbar"><button class="btn o" id="saveSim" ${changed.length ? '' : 'disabled'}>Save as plan assumptions…</button></div></div>
+    <div class="card"><h3>Downside / base / stretch <small>with this scenario’s capacity settings</small></h3><table><thead><tr><th></th>${['downside', 'base', 'stretch'].map(k => `<th class="n">${k}</th>`).join('')}</tr></thead><tbody>
+      ${[['Unique registrations', m => m.funnel.unique_registrations], ['Projected attendees', m => m.funnel.projected_attendees], ['Bed cap', m => (m.funnel.capacity_cut ? -m.funnel.capacity_cut : 0)], ['Festival cash', m => inr(m.budget.festival_cash)], ['City Tour cities with sponsor', m => m.ideas.tour.full_cities]].map(([l, f]) => `<tr><td>${l}</td>${['downside', 'base', 'stretch'].map(k => `<td class="n">${typeof f(sc[k]) === 'string' ? f(sc[k]) : fmt(f(sc[k]))}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      <div class="note">Downside: sponsors fail (campus fallback rounds), weaker conversion and a 75% core carry-over. Stretch is capped by the busiest night, not by beds × nights.</div></div>
+    <div class="card"><h3>Evaluate a budget reallocation <small>before applying it</small></h3><form id="realloc" class="inline"><label>From <select class="cell" name="from">${opts}</select></label><label>To <select class="cell" name="to">${opts}</select></label><label>Amount ₹ <input class="cell num" type="number" name="amount" value="10000"></label><button class="btn sm o">Evaluate</button></form><div id="reallocOut"></div></div></div></div>`;
+  const f = $('#realloc'); f.from.value = 'K2'; f.to.value = 'W1';
+}
+
+// ---------------- 2027: tasks ----------------
+function renderTasks(M) {
+  const F = S.filters; const camps = Object.fromEntries(S.ws.campaigns.map(c => [c.id, c.name]));
+  const owners = [...new Set(S.ws.tasks.map(t => t.owner).concat(S.ws.campaigns.map(c => c.owner)).filter(Boolean))].sort();
+  const vis = S.ws.tasks.filter(t => (!F.owner || t.owner === F.owner) && (!F.campaign || t.campaign_id === F.campaign) && (!F.overdue || (t.status !== 'done' && t.due && t.due < M.asOf)));
+  const col = ([k, title]) => { const items = vis.filter(t => (t.status || 'todo') === k).sort((a, b) => String(a.due || '9').localeCompare(String(b.due || '9')));
+    return `<div class="col"><h4>${title} <span class="pill">${items.length}</span></h4>${items.map(t => { const od = t.status !== 'done' && t.due && t.due < M.asOf; const dep = t.campaign_id && M.list.find(x => x.id === t.campaign_id);
+      return `<div class="task ${od ? 'od' : ''}" data-tid="${esc(t.id)}"><div class="t">${esc(t.title)} ${t.source === 'copilot' ? '<span class="ai">from Copilot</span>' : ''}</div>
+      <div class="meta">${esc(t.owner || 'unassigned')} · due <span class="${od ? 'overdue' : ''}">${esc(t.due || '–')}${od ? ' (overdue)' : ''}</span> · <span class="pri ${esc(t.priority)}">${esc(t.priority || 'medium')}</span></div>
+      ${dep ? `<div class="meta">Campaign: <a href="#" data-open-camp="${dep.id}">${esc(dep.name)}</a> ${chip(dep.decision)}</div>` : ''}
+      ${t.description ? `<div class="muted">${esc(t.description)}</div>` : ''}${t.expected_impact ? `<div class="muted">Impact: ${esc(t.expected_impact)}</div>` : ''}${t.completion_criteria ? `<div class="muted">Done when: ${esc(t.completion_criteria)}</div>` : ''}
+      <div class="toolbar">${STATUS.filter(s => s[0] !== k).map(s => `<button class="btn xs g" data-set-status="${s[0]}">${s[0] === 'done' ? 'Complete' : k === 'done' && s[0] === 'todo' ? 'Reopen' : s[1]}</button>`).join('')}<button class="btn xs g" data-edit-task>Edit</button><button class="btn xs r" data-del-task>Delete</button></div></div>`; }).join('') || '<div class="muted">Nothing here.</div>'}</div>`; };
+  const open = S.ws.tasks.filter(t => t.status !== 'done'), overdue = open.filter(t => t.due && t.due < M.asOf).length;
+  $('#view').innerHTML = `<div class="toolbar"><button class="btn o" id="addTask">+ New task</button>
+    <select class="cell" id="fOwner" style="width:auto"><option value="">All owners</option>${owners.map(o => `<option ${F.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+    <select class="cell" id="fCamp" style="width:auto"><option value="">All campaigns</option>${S.ws.campaigns.map(c => `<option value="${c.id}" ${F.campaign === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    <label class="muted"><input type="checkbox" id="fOverdue" ${F.overdue ? 'checked' : ''}> overdue only</label>
+    <span class="muted">${open.length} open · <b class="${overdue ? 'bad' : ''}">${overdue} overdue</b> as of ${M.asOf}</span><span style="flex:1"></span><button class="btn sm r" id="resetDemo">Reset demo workspace</button></div>
+    <div class="board four">${STATUS.map(col).join('')}</div>`;
+}
+function taskForm(t = {}) {
+  const camps = S.ws.campaigns.map(c => `<option value="${esc(c.id)}" ${t.campaign_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const owners = [...new Set(S.ws.campaigns.map(c => c.owner))];
+  modal(`<h3>${t.id ? 'Edit task' : 'New task'}</h3><form id="taskForm" class="grid2f"><label class="full">Title<input class="cell" name="title" required value="${esc(t.title || '')}"></label>
+    <label>Owner<input class="cell" name="owner" value="${esc(t.owner || '')}" list="owners"><datalist id="owners">${owners.map(o => `<option value="${esc(o)}">`).join('')}</datalist></label>
+    <label>Due date<input class="cell" type="date" name="due" value="${esc(t.due || addDays(S.ws.asOf, 7))}"></label>
+    <label>Priority<select class="cell" name="priority">${['high', 'medium', 'low'].map(p => `<option ${(t.priority || 'medium') === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+    <label>Status<select class="cell" name="status">${STATUS.map(([v, l]) => `<option value="${v}" ${(t.status || 'todo') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="full">Campaign<select class="cell" name="campaign_id"><option value="">(none)</option>${camps}</select></label>
+    <label class="full">Description<textarea class="cell" name="description" rows="2">${esc(t.description || '')}</textarea></label>
+    <label>Expected impact<input class="cell" name="expected_impact" value="${esc(t.expected_impact || '')}"></label><label>Supporting metric<input class="cell" name="supporting_metric" value="${esc(t.supporting_metric || '')}"></label>
+    <label class="full">Completion criteria<input class="cell" name="completion_criteria" value="${esc(t.completion_criteria || '')}"></label>
+    <div class="toolbar full"><button class="btn o" type="submit">Save task</button><button class="btn g" type="button" data-close>Cancel</button></div></form>`);
+  $('#taskForm').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const row = { ...t, ...f, id: t.id || uid('TK-'), campaign_id: f.campaign_id || null, source: t.source || 'manual', updated_at: new Date().toISOString() };
+    const i = S.ws.tasks.findIndex(x => x.id === row.id); if (i >= 0) S.ws.tasks[i] = row; else S.ws.tasks.push(row); closeModal(); await commit(t.id ? 'task updated' : 'task created', row.title); toast('Task saved'); };
+}
+
+// ---------------- 2027: plan & assumptions ----------------
+function renderPlan(M) {
+  const P = M.plan, A = S.ws.assumptions;
+  $('#view').innerHTML = `<div class="row r2"><div class="card"><h3>Gross-to-net funnel <small>base plan, every step computed</small></h3><table><tbody>
+    <tr><td>Core: kept 2025 channels + retargeting registrations</td><td class="n">${fmt(P.core.registrations)}</td></tr>${Object.values(P.ideas).map(i => `<tr><td>${esc(i.name)}: ${fmt(i.reach)} ${esc(i.reach_label)}</td><td class="n">${fmt(i.regs)}</td></tr>`).join('')}
+    <tr class="tot"><td>Gross registrations</td><td class="n">${fmt(P.funnel.gross_registrations)}</td></tr><tr><td>− Duplicates (${pc(A.overlap)} of new-initiative registrations)</td><td class="n">−${fmt(P.funnel.duplicate_registrations)}</td></tr>
+    <tr class="tot"><td>Unique registrations</td><td class="n">${fmt(P.funnel.unique_registrations)}</td></tr><tr><td>Confirmed (2025 rate ${pc(RG.H25.reg_to_confirmed)})</td><td class="n">${fmt(P.funnel.confirmed_registrations)}</td></tr>
+    <tr><td>Attendees before overlap (each line × its 2025 show-up) + ${fmt(P.core.walkins)} walk-ins</td><td class="n">${fmt(P.funnel.projected_attendees_before_overlap)}</td></tr><tr><td>− Overlap</td><td class="n">−${fmt(P.funnel.overlap_attendees)}</td></tr><tr><td>− Busiest-night bed cap</td><td class="n">−${fmt(P.funnel.capacity_cut)}</td></tr>
+    <tr class="tot"><td>Projected verified attendees</td><td class="n">${fmt(P.funnel.projected_attendees)}</td></tr><tr><td>Registered → attended (excl. walk-ins)</td><td class="n">${pc(P.funnel.registered_to_attended_excl_walkins)}</td></tr><tr><td>Commitment (5% buffer, nearest 100)</td><td class="n"><b>${fmt(P.commit_target)}</b></td></tr></tbody></table></div>
+  <div class="card"><h3>Prioritisation <small>score = base attendees × confidence ÷ effort</small></h3><table><thead><tr><th>Initiative</th><th class="n">Attendees</th><th class="n">Confidence</th><th class="n">Effort (1–5)</th><th class="n">Score</th><th class="n">Cash/attendee</th></tr></thead><tbody>
+    ${Object.entries(P.scores).sort((a, b) => b[1].score - a[1].score).map(([k, s]) => `<tr><td>${esc(P.ideas[k].name)}</td><td class="n">${fmt(s.attendees)}</td><td class="n">${s.confidence}</td><td class="n">${s.effort}</td><td class="n"><b>${fmt(s.score)}</b></td><td class="n">${s.cash_per_attendee ? inr(s.cash_per_attendee) : '₹0 (sponsor)'}</td></tr>`).join('')}</tbody></table>
+    <div class="note">Confidence: share of the estimate backed by 2025 data (0.8 = channel exists in 2025 with the same mechanic; 0.25 = new and sponsor-dependent). Effort: 1 = days of one owner’s time, 5 = a 12-city tour. Attribution in 2025 is a recorded source, not proof of causal lift, so these are ranked bets, not guaranteed increments.</div></div></div>
+  <div class="row r2"><div class="card"><h3>Budget reconciliation <small>only festival cash counts against ${inr(A.budget_limit)}</small></h3><table><tbody>${P.budget.lines.map(l => `<tr><td>${esc(l.line)} <span class="muted">${l.type}</span></td><td class="n">${inr(l.inr)}</td></tr>`).join('')}
+    <tr class="tot"><td>Festival cash planned</td><td class="n">${inr(P.budget.festival_cash)}</td></tr><tr><td>Contingency to limit</td><td class="n">${inr(P.budget.contingency)}</td></tr><tr><td>Spent to date (simulated)</td><td class="n">${inr(M.budget.spent)}</td></tr><tr><td>Committed, not yet spent</td><td class="n">${inr(M.budget.committed_not_spent)}</td></tr>
+    <tr><td colspan="2"><b>Outside the ₹3L (not secured unless signed)</b></td></tr><tr><td>City Tour gross cost</td><td class="n">${inr(P.budget.third_party.city_tour_gross)}</td></tr><tr><td>· sponsor cash needed</td><td class="n">${inr(P.budget.third_party.sponsor_cash_needed)}</td></tr><tr><td>· mall barter needed</td><td class="n">${inr(P.budget.third_party.mall_barter_needed)}</td></tr><tr><td>Reel sponsor income expected</td><td class="n">${inr(P.budget.third_party.reel_sponsor_income_expected)}</td></tr><tr><td>Free passes (in kind)</td><td class="n">${fmt(P.budget.in_kind_free_passes)}</td></tr>
+    <tr><td>Sponsors signed so far (simulated)</td><td class="n">${M.budget.sponsor.filter(s => s.counted_as_secured).length} of ${M.budget.sponsor.length} pilot cities</td></tr></tbody></table>
+    <div class="note">Fallback if City Tour sponsors fail: all 12 cities run as campus rounds on the same ₹60k festival cash (${fmt(A.tour_fallback_entries)} entries each). City Tour attendees fall from ${fmt(P.ideas.tour.att)} to ${fmt(RG.plan.model({ ...A, tour_sponsor_secured: 0 }).ideas.tour.att)}; total ${fmt(RG.plan.model({ ...A, tour_sponsor_secured: 0 }).funnel.projected_attendees)}.</div></div>
+  <div class="card"><h3>Capacity, night by night</h3><table><tbody><tr><td>Outstation guests (GSec + Tour + Ambassadors, after overlap × ${pc(A.outstation_share)})</td><td class="n">${fmt(P.capacity.outstation_guests)}</td></tr>
+    <tr><td>Fri 26 Mar night</td><td class="n">${fmt(P.capacity.night_fri)} / ${fmt(A.beds_per_night)}</td></tr><tr><td>Sat 27 Mar night (busiest)</td><td class="n">${fmt(P.capacity.night_sat)} / ${fmt(A.beds_per_night)}</td></tr><tr><td>Max guests the busiest night allows</td><td class="n">${fmt(P.capacity.max_guests_by_peak_night)}</td></tr>
+    <tr><td>Busiest day on campus (${pc(A.peak_day_share)} of attendees)</td><td class="n">${fmt(P.capacity.peak_day_visitors)} / ${fmt(A.venue_capacity)}</td></tr></tbody></table><div class="note">${esc(P.capacity.note)} Old figure: 1,200 × 3 ÷ 2 = 1,800 guests; night by night the limit is ${fmt(P.capacity.max_guests_by_peak_night)}.</div>
+    <h3 style="margin-top:12px">Audience: addressable → reachable → leads → registrations</h3><table class="compact"><tbody><tr><td>Addressable</td><td>students of 6,150 colleges in WB + 5 states (AISHE 2022-23, W) + Kolkata</td></tr><tr><td>Reachable (plan)</td><td>${fmt(A.past_visitors)} past visitors, ${fmt(A.colleges)} colleges, ${fmt(A.ambassadors)} ambassadors, ${fmt(A.tour_cities)} cities × ${fmt(A.entries_per_city)} entries, ${fmt(A.creators)} reels</td></tr><tr><td>Identified leads needed</td><td>${fmt(P.funnel.identified_leads_needed)} (2025: 77.3% of leads registered, D)</td></tr><tr><td>Unique registrations</td><td>${fmt(P.funnel.unique_registrations)}</td></tr></tbody></table></div></div>`;
+}
+
+// ---------------- 2025 historical ----------------
+function renderHistOverview(M) {
+  const t = M.target || {}, T = M.tot; const pre = M.phase === 'pre';
+  const bn = M.list.filter(x => x.bottleneck).sort((a, b) => a.bottleneck.ratio - b.bottleneck.ratio).slice(0, 3);
+  $('#view').innerHTML = `<div class="row r4">
+    ${pre ? tile('Verified attendees', '0', `fest not started · estimate ${fmt(M.proj.projected_visitors)} (${M.proj.confidence} confidence, not actual)`, 'h_visitors') : tile('Verified external attendees', fmt(T.visitors), `${bar(T.visitors, t.visitors_goal, T.visitors >= t.visitors_goal ? 'good' : 'warn')}<b>${pc(M.target_achievement)}</b> of ${fmt(t.visitors_goal)} goal · ${fmt(T.unattributed_visitors)} unattributed`, 'h_visitors')}
+    ${tile('Unique registered people', fmt(T.registrations), `${bar(T.registrations, t.registration_goal, 'neutral')}${pc(div(T.registrations, t.registration_goal))} of ${fmt(t.registration_goal)} · ${fmt(T.confirmed_registrations)} confirmed`, 'h_regs')}
+    ${tile('Identified external people', fmt(T.identified), `${bar(T.identified, t.identified_goal, 'neutral')}${pc(div(T.identified, t.identified_goal))} of ${fmt(t.identified_goal)} goal`)}
+    ${tile('Net marketing spend', inr(T.spend), `${bar(T.spend, t.budget_inr, 'neutral')}of ${inr(t.budget_inr)} approved · debits ${inr(T.debits)} − credits ${inr(T.credits)}`, 'h_spend')}</div>
+  <div class="row r4">${tile('Confirmed registrant show-up', pre ? '–' : pc(T.rates.confirmed_showup), pre ? 'available after the fest' : `${fmt(T.confirmed_attended)} of ${fmt(T.confirmed_people)} confirmed people attended`)}
+    ${tile('Cost per verified attendee', pre ? '–' : '₹' + (M.cost_per_verified_attendee || 0).toFixed(2), pre ? '' : `attributed only: ₹${(M.cost_per_attributed_attendee || 0).toFixed(2)}`, 'h_cpa')}
+    ${tile('Registered → attended', pre ? '–' : pc(T.rates.reg_to_visit), pre ? '' : 'attendees ÷ unique registered people (includes walk-ins)')}${tile('Target version in force', esc(t.version || '–'), `${inr(t.budget_inr)} budget · ${fmt(t.visitors_goal)} attendance goal`)}</div>
+  <div class="row r2"><div class="card"><h3>Funnel <small>distinct external people, end of ${M.asOf} IST</small></h3><div class="chart-box"><canvas id="cFunnel"></canvas></div>
+      <div class="note">Anonymous counts (not people): ${fmt(T.impressions)} impressions → ${fmt(T.clicks)} clicks → ${fmt(T.sessions)} sessions → ${fmt(T.reg_starts)} form starts. Summed platform reach (${fmt(T.reach_reported_sum)}) is not unique people.</div></div>
+    <div class="card"><h3>Campaign performance <small>recorded check-in attribution</small></h3>${histTable(M)}</div></div>
+  <div class="card"><h3>Largest funnel bottlenecks</h3>${bn.length ? bn.map(x => `<div class="decision"><b>${esc(x.c.name)}: ${x.bottleneck.label}</b> ${pc(x.bottleneck.rate)} vs ${pc(x.bottleneck.portfolio)} portfolio ${chip(x.rec.call)}</div>`).join('') : '<div class="muted">None at this date.</div>'}</div>`;
+  const F = [T.identified, T.registrations, T.confirmed_registrations, pre ? 0 : T.visitors];
+  chart('cFunnel', { type: 'bar', data: { labels: ['Identified people', 'Registered people', 'Confirmed registrations', pre ? 'Attendees (none yet)' : 'Verified attendees'], datasets: [{ data: F, backgroundColor: ['#0D3B66', '#1E5288', '#E2602B', '#F4A81D'] }] },
+    options: { indexAxis: 'y', maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { grid: { color: '#eee' } }, y: { grid: { display: false } } } } });
+}
+function histTable(M) {
+  const pre = M.phase === 'pre';
+  return `<div style="overflow-x:auto"><table><thead><tr><th>Campaign</th><th class="n">Spend</th><th class="n">Reg. people</th><th class="n">Confirmed</th><th class="n">Attendees</th><th class="n">₹/attendee</th><th class="n">Reg→attend</th><th class="n">Conf→attend</th><th>Call</th></tr></thead><tbody>
+  ${M.list.map(x => `<tr><td><b>${esc(x.c.name)}</b><div class="muted">${esc(x.c.owner || '')}</div></td><td class="n">${inr(x.spend)}</td><td class="n">${fmt(x.registrations)}</td><td class="n">${fmt(x.confirmed)}</td><td class="n">${pre ? '–' : fmt(x.visitors)}</td><td class="n">${pre ? '–' : inr(x.cpv)}</td><td class="n">${pc(x.rates.reg_to_visit)}</td><td class="n">${pc(x.rates.confirmed_to_visit)}</td><td>${chip(x.rec.call)}<div class="reason">${x.rec.reasons.map(esc).join(' · ')}</div></td></tr>`).join('')}
+  <tr class="tot"><td>Unattributed (walk-ins)</td><td class="n">–</td><td class="n">–</td><td class="n">–</td><td class="n">${pre ? '–' : fmt(M.tot.unattributed_visitors)}</td><td colspan="4" class="muted">no campaign on the check-in; not proof of zero acquisition cost</td></tr></tbody></table></div>`;
+}
+function renderHistDiagnose(M) {
+  const st = Object.keys(RG.STAGES);
+  $('#view').innerHTML = `<div class="card"><h3>Where each campaign leaks <small>stage conversion vs portfolio; red = 15%+ below</small></h3><div style="overflow-x:auto"><table><thead><tr><th>Campaign</th>${st.map(s => `<th class="n">${RG.STAGES[s]}</th>`).join('')}<th>Bottleneck</th></tr></thead><tbody>
+    ${M.list.map(x => `<tr><td><b>${esc(x.c.name)}</b></td>${st.map(s => { const a = x.rates[s], b = M.portfolio[s]; return `<td class="n ${a != null && b ? (a / b < 0.85 ? 'stage-low' : a / b > 1.15 ? 'stage-high' : '') : ''}">${pc(a)}</td>`; }).join('')}<td>${x.bottleneck ? esc(x.bottleneck.label) : '<span class="muted">none</span>'}</td></tr>`).join('')}
+    <tr class="tot"><td>Portfolio</td>${st.map(s => `<td class="n">${pc(M.portfolio[s])}</td>`).join('')}<td></td></tr></tbody></table></div>
+    <div class="note">The first three stages use anonymous platform counts, so they show direction, not individual conversion. The data does not record why any person did not attend.</div></div>
+  <div class="card"><h3>Last 7 days vs previous 7 <small>to ${M.asOf}</small></h3><table><thead><tr><th>Campaign</th><th class="n">Regs prev</th><th class="n">Regs last</th><th class="n">Spend prev</th><th class="n">Spend last</th></tr></thead><tbody>${M.list.map(x => `<tr><td>${esc(x.c.name)}</td><td class="n">${fmt(x.prev7.regs)}</td><td class="n">${fmt(x.last7.regs)}</td><td class="n">${inr(x.prev7.spend)}</td><td class="n">${inr(x.last7.spend)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function renderHistCampaigns(M) {
+  $('#view').innerHTML = `<div class="card"><h3>2025 campaigns <small>read-only source records</small></h3><table><thead><tr><th>ID</th><th>Name</th><th>Channel</th><th>Owner</th><th>Audience</th><th>Objective</th><th>Planned</th></tr></thead><tbody>
+    ${S.hist.campaigns.map(c => `<tr><td>${esc(c.id)}</td><td><b>${esc(c.name)}</b></td><td>${esc(c.channel)}</td><td>${esc(c.owner)}</td><td>${esc(c.audience)}</td><td>${esc(c.objective)}</td><td>${esc(String(c.planned_start).slice(0, 10))} → ${esc(String(c.planned_end).slice(0, 10))}</td></tr>`).join('')}</tbody></table>
+    <div class="note">Two attribution views: <b>check-in campaign</b> (used for the benchmarks) and <b>registration campaign</b>. They agree in this dataset: ${M.list.map(x => `${esc(x.c.name)} ${fmt(x.visitors)}/${fmt(x.visitors_by_reg_campaign)}`).join(', ')}.</div></div>${'<div class="card"><h3>Performance</h3>' + histTable(M) + '</div>'}`;
+}
+function renderHistData(M) {
+  const st = S.hist.source_stats || {};
+  const B = [['2025-03-14', [2329, 1506, 1255, 0, 189575]], ['2025-03-15', [2393, 1562, 1279, 0, 189575]], ['2025-04-11', [3500, 2800, 2500, 0, 276500]], ['2025-04-12', [3580, 2800, 2500, 1430, 276500]], ['2025-04-20', [3625, 2800, 2500, 2050, 274000]]];
+  const rows = B.map(([d, w]) => { const t = RG.hist.compute(S.hist, d).tot; const g = [t.identified, t.registrations, t.confirmed_registrations, t.visitors, t.spend]; const ok = g.every((v, i) => v === w[i]);
+    return `<tr><td>${d}</td>${g.map((v, i) => `<td class="n">${i === 4 ? inr(v) : fmt(v)}</td>`).join('')}<td>${ok ? '<span class="chip scale">MATCH</span>' : '<span class="chip stop">DIFF</span>'}</td></tr>`; }).join('');
+  $('#view').innerHTML = `<div class="row r2"><div class="card"><h3>Benchmark verification <small>computed live by the engine vs independently calculated values</small></h3><table><thead><tr><th>As of</th><th class="n">Identified</th><th class="n">Registered</th><th class="n">Confirmed</th><th class="n">Attendees</th><th class="n">Net spend</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="note">The same checks run as automated tests (tests/run.mjs, 49 checks).</div>
+    <h3 style="margin-top:14px">Downloads</h3><p><a class="btn sm o" href="data/source/Attendee_Dataset_RISA_2025.xlsx" download>Original source file (.xlsx)</a> <a class="btn sm g" href="data/seed.json" download>Deduplicated records used by the app (.json)</a></p></div>
+  <div class="card"><h3>Deduplication and identity rules</h3><table class="compact"><thead><tr><th>Table</th><th class="n">Source rows</th><th class="n">Unique IDs</th><th class="n">Import copies removed</th></tr></thead><tbody>${Object.entries(st).filter(([, v]) => v && v.source_rows != null).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${fmt(v.source_rows)}</td><td class="n">${fmt(v.unique_ids)}</td><td class="n">${fmt(v.duplicate_rows_removed)}</td></tr>`).join('')}</tbody></table>
+    <p class="muted">People by type: ${Object.entries(st.person_types || {}).map(([k, v]) => `${esc(k)} ${fmt(v)}`).join(' · ')} (only external count). Check-ins: ${Object.entries(st.checkin_results || {}).map(([k, v]) => `${esc(k)} ${fmt(v)}`).join(' · ')} (only admitted/verified count). Vendor credits: ${fmt(st.credit_rows)} rows, ${inr(st.credit_total)}.</p></div></div>
+  <div class="card"><h3>Data dictionary <small>metric definitions used everywhere (dashboard, Copilot, tests)</small></h3><table class="compact"><tbody>
+    ${[['Snapshot', 'End of the selected day in Asia/Kolkata. Records with timestamps after it are ignored (no future leakage).'], ['Identified external people', 'Distinct person_id, person_type = external, first_seen_at ≤ snapshot.'], ['Unique registered people', 'Distinct external person_id with registered_at ≤ snapshot.'], ['Confirmed registrations', 'Registrations whose latest status version (effective_at ≤ snapshot, ties by history_id) is confirmed.'], ['Verified external attendees', 'Distinct external person_id with an admitted AND verified check-in ≤ snapshot. Repeat admissions and both days count once.'], ['Unattributed attendees', 'Verified attendees with no campaign on any check-in (walk-ins).'], ['Net marketing spend', 'Σ marketing_spend_inr (debits − credits, posted date ≤ snapshot); drafts excluded at source; repeated activity_id counted once.'], ['Target version', 'Latest target row with effective_at ≤ snapshot (₹2.4L / 1,800 before 15 Mar; ₹3L / 2,200 from 15 Mar).'], ['Attribution', 'Campaign recorded on the check-in (source relationship, not causal proof). Registration-campaign attribution shown for comparison.'], ['Impressions, clicks, sessions, reach', 'Anonymous daily counts, never treated as unique people.'], ['Confirmed show-up', 'Confirmed people who attended ÷ confirmed people (1,925 ÷ 2,500 = 77%).'], ['Registered → attended', 'Attendees ÷ unique registered people, per campaign (e.g. College Partnerships 385 ÷ 450 = 85.6%).']].map(([a, b]) => `<tr><td><b>${a}</b></td><td>${b}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+// ---------------- modal, events ----------------
 function modal(html) { $('#modalCard').innerHTML = html; $('#modal').hidden = false; }
 function closeModal() { $('#modal').hidden = true; }
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.dataset.close != null) closeModal(); });
-function taskForm(t = {}) {
-  const camps = S.data.campaigns.map(c => `<option value="${esc(c.id)}" ${t.campaign_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
-  modal(`<h3>${t.id ? 'Edit task' : 'New task'}</h3><form id="taskForm"><label>Title</label><input class="cell" name="title" required value="${esc(t.title || '')}">
-    <label>Owner</label><input class="cell" name="owner" value="${esc(t.owner || '')}" list="owners"><datalist id="owners">${[...new Set(S.data.campaigns.map(c => c.owner).filter(Boolean))].map(o => `<option value="${esc(o)}">`).join('')}</datalist>
-    <label>Due date</label><input class="cell" type="date" name="due" value="${esc(t.due || addDays(S.asOf, 7))}">
-    <label>Priority</label><select class="cell" name="priority">${['high', 'medium', 'low'].map(p => `<option ${(t.priority || 'medium') === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
-    <label>Status</label><select class="cell" name="status">${[['todo', 'To do'], ['doing', 'In progress'], ['done', 'Done']].map(([v, l]) => `<option value="${v}" ${(t.status || 'todo') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-    <label>Campaign</label><select class="cell" name="campaign_id"><option value="">(none)</option>${camps}</select>
-    <label>Notes</label><textarea class="cell" name="notes" rows="3">${esc(t.notes || '')}</textarea>
-    <div class="toolbar" style="margin-top:12px"><button class="btn o" type="submit">Save task</button><button class="btn g" type="button" data-close>Cancel</button></div></form>`);
-  $('#taskForm').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const row = { ...t, ...f, id: t.id || uid('TK-'), campaign_id: f.campaign_id || null, source: t.source || 'manual', updated_at: new Date().toISOString() };
-    if (!t.id) row.created_at = new Date().toISOString();
-    await safe(() => Data.upsert('tasks', row)); await log(t.id ? 'task updated' : 'task created', row.title); closeModal(); render(); toast('Task saved'); };
-}
-async function safe(fn) { try { await fn(); return true; } catch (e) { console.error(e); toast('Save failed: ' + (e.message || e)); return false; } }
-
-document.addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.tab) { document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b)); document.querySelectorAll('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + b.dataset.tab)); render(); return; }
-  if (b.dataset.date) { S.asOf = b.dataset.date; $('#asof').value = S.asOf; render(); return; }
-  if (b.dataset.mkTask != null) { taskForm({ title: b.dataset.mkTask, notes: b.dataset.mkNotes || '', campaign_id: b.dataset.mkCamp || null, owner: b.dataset.mkOwner || '', priority: 'high' }); return; }
-  const tr = b.closest('tr');
-  if (b.dataset.saveCamp != null) { const id = tr.dataset.id; const c = S.data.campaigns.find(x => x.id === id); const row = { ...c, updated_at: new Date().toISOString() };
-    tr.querySelectorAll('[data-f]').forEach(i => { row[i.dataset.f] = i.dataset.f === 'budget_inr' ? (i.value === '' ? null : Number(i.value)) : i.value; });
-    if (await safe(() => Data.upsert('campaigns', row))) { await log('campaign updated', `${row.name}: status ${row.status}, owner ${row.owner}, budget ${row.budget_inr ?? '–'}`); render(); toast('Campaign saved'); } return; }
-  if (b.dataset.openDaily != null) { S.sel = tr.dataset.id; renderCampaigns(S.M); return; }
-  if (b.dataset.delCamp != null) { const id = tr.dataset.id; if (!confirm('Delete this campaign and its daily data? Registrations and check-ins stay.')) return; if (await safe(() => Data.remove('campaigns', id))) { await log('campaign deleted', id); if (S.sel === id) S.sel = null; render(); } return; }
-  if (b.dataset.saveDay != null) { const d = S.data.daily.find(x => x.id === tr.dataset.did); const row = { ...d }; tr.querySelectorAll('[data-f]').forEach(i => { row[i.dataset.f] = Number(i.value) || 0; });
-    if (await safe(() => Data.upsert('daily', row))) { await log('daily data edited', `${row.campaign_id} ${row.date}: spend ₹${row.spend_inr}, sessions ${row.sessions}`); render(); toast('Day saved; analytics updated'); } return; }
-  if (b.dataset.delDay != null) { const id = tr.dataset.did; if (await safe(() => Data.remove('daily', id))) { await log('daily row deleted', id); render(); } return; }
-  if (b.id === 'addDay') { const date = $('#newDay').value; if (!date) return; const id = `AD-${S.sel}-${date.replace(/-/g, '')}`; if (S.data.daily.some(d => d.id === id)) return toast('That day already exists');
-    const row = { id, campaign_id: S.sel, date, impressions: 0, clicks: 0, reach: 0, sessions: 0, reg_starts: 0, spend_inr: 0, platform: 'manual entry' }; if (await safe(() => Data.upsert('daily', row))) { await log('daily row added', id); render(); } return; }
-  if (b.id === 'addCamp') { modal(`<h3>New campaign</h3><form id="campForm"><label>Name</label><input class="cell" name="name" required><label>Channel</label><input class="cell" name="channel" placeholder="e.g. city_tour, creators, ambassadors">
-      <label>Owner</label><input class="cell" name="owner"><label>Planned budget ₹</label><input class="cell" type="number" name="budget_inr"><label>Status</label><select class="cell" name="status"><option>planned</option><option>active</option></select>
-      <label>Objective / notes</label><textarea class="cell" name="notes" rows="2"></textarea><div class="toolbar" style="margin-top:12px"><button class="btn o">Create</button><button class="btn g" type="button" data-close>Cancel</button></div></form>`);
-    $('#campForm').onsubmit = async ev => { ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target)); const n = 1 + Math.max(0, ...S.data.campaigns.map(c => +(String(c.id).match(/\d+/) || [0])[0]));
-      const row = { id: 'C' + String(n).padStart(2, '0'), name: f.name, channel: f.channel, owner: f.owner, budget_inr: f.budget_inr ? Number(f.budget_inr) : null, status: f.status, notes: f.notes, objective: f.notes, audience: '', source: 'added in app', updated_at: new Date().toISOString() };
-      if (await safe(() => Data.upsert('campaigns', row))) { await log('campaign created', row.name); closeModal(); S.sel = row.id; render(); } }; return; }
-  if (b.id === 'addTask') return taskForm();
-  const card = b.closest('.task');
-  if (card) { const t = S.data.tasks.find(x => x.id === card.dataset.tid); if (!t) return;
-    if (b.dataset.move) { const order = ['todo', 'doing', 'done']; const s = order[Math.max(0, Math.min(2, order.indexOf(t.status || 'todo') + Number(b.dataset.move)))]; if (await safe(() => Data.upsert('tasks', { ...t, status: s, updated_at: new Date().toISOString() }))) { await log('task moved', `${t.title} → ${s}`); render(); } return; }
-    if (b.dataset.editTask != null) return taskForm(t);
-    if (b.dataset.delTask != null) { if (!confirm('Delete this task?')) return; if (await safe(() => Data.remove('tasks', t.id))) { await log('task deleted', t.title); render(); } return; } }
-  if (b.dataset.saveTg != null) { const t = S.data.targets.find(x => x.id === tr.dataset.tgid); const row = { ...t }; tr.querySelectorAll('[data-f]').forEach(i => { const f = i.dataset.f; row[f] = f === 'version' ? i.value : f === 'effective_at' ? i.value + 'T09:00:00+05:30' : Number(i.value); });
-    if (await safe(() => Data.upsert('targets', row))) { await log('targets updated', `${row.version}: visitors ${row.visitors_goal}, registrations ${row.registration_goal}, budget ₹${row.budget_inr}`); render(); toast('Targets saved'); } return; }
-  if (b.id === 'addTarget') { const last = S.data.targets.slice().sort((a, b2) => ts(a.effective_at) - ts(b2.effective_at)).pop() || {}; const row = { ...last, id: uid('T'), version: 'New target version', effective_at: S.asOf + 'T09:00:00+05:30' }; if (await safe(() => Data.upsert('targets', row))) { await log('target version added', row.version); render(); } return; }
-  if (b.id === 'resetData') { if (!confirm('Reset everything to the original 2025 dataset? Your edits and tasks will be removed.')) return; b.disabled = true; b.textContent = 'Resetting…';
-    try { await Data.reset((k, n, t) => { b.textContent = `Loading ${k}: ${n}/${t}`; }); await loadData(); render(); toast('Original dataset restored'); } catch (err) { toast('Reset failed: ' + err.message); } b.disabled = false; return; }
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.dataset.as) { const v = Number(el.value); if (isFinite(v) && v !== S.sim[el.dataset.as]) { S.sim[el.dataset.as] = v; setTimeout(renderSimulator, 0); } return; }
+  if (el.id === 'fOwner') { S.filters.owner = el.value; render(); } if (el.id === 'fCamp') { S.filters.campaign = el.value; render(); } if (el.id === 'fOverdue') { S.filters.overdue = el.checked; render(); }
+  if (el.id === 'asof' && el.value) { if (S.env === 'ops2027') { S.ws.asOf = el.value; WSStore.save(S.ws); } else S.histAsOf = el.value; render(); }
 });
-$('#asof').addEventListener('change', e => { if (e.target.value) { S.asOf = e.target.value; render(); } });
+document.addEventListener('submit', async e => {
+  if (e.target.id === 'realloc') { e.preventDefault(); const f = e.target; const r = RG.ops.reallocate(S.ws, f.from.value, f.to.value, Number(f.amount.value) || 0); S.lastRealloc = r;
+    $('#reallocOut').innerHTML = r.error ? `<div class="bad">${esc(r.error)}</div>` : `<table class="compact"><tbody><tr><td>Lost at ${esc(r.from.name)} (₹${fmt(r.from.cost_per_forecast_attendee)}/attendee)</td><td class="n bad">−${fmt(r.attendees_lost)}</td></tr><tr><td>Gained at ${esc(r.to.name)} (₹${fmt(r.to.cost_per_forecast_attendee)}/attendee × 0.7)</td><td class="n good">+${fmt(r.attendees_gained)}</td></tr><tr><td>Forecast</td><td class="n">${fmt(r.forecast_before)} → <b>${fmt(r.forecast_after)}</b></td></tr></tbody></table><div class="note">${r.assumptions.map(esc).join(' ')}${r.caveat ? ' ' + esc(r.caveat) : ''}</div><button class="btn sm o" id="applyRealloc">Apply this reallocation…</button>`; }
+});
+document.addEventListener('click', async e => {
+  const a = e.target.closest('a[data-open-camp]'); if (a) { e.preventDefault(); openCampaign(a.dataset.openCamp); return; }
+  const tr = e.target.closest('tr[data-open-camp]'); if (tr && !e.target.closest('button')) { openCampaign(tr.dataset.openCamp); return; }
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.env) { S.env = b.dataset.env; render(); return; }
+  if (b.dataset.tab) { S.tab[S.env] = b.dataset.tab; render(); return; }
+  if (b.dataset.date) { if (S.env === 'ops2027') { S.ws.asOf = b.dataset.date; WSStore.save(S.ws); } else S.histAsOf = b.dataset.date; render(); return; }
+  if (b.dataset.explain) return explain(b.dataset.explain);
+  if (b.dataset.openCamp) return openCampaign(b.dataset.openCamp);
+  if (b.dataset.ask) { closeModal(); openChat(); ask(b.dataset.ask); return; }
+  if (b.dataset.preset) { S.sim = b.dataset.preset === 'saved' ? { ...S.ws.assumptions } : { ...S.ws.assumptions, ...pickAssump(RG.PRESETS[b.dataset.preset]) }; renderSimulator(); return; }
+  if (b.id === 'saveSim') { if (!confirm('Replace the saved plan assumptions with this scenario? Forecasts, targets and the Copilot will use it.')) return; S.ws.assumptions = { ...S.sim }; await commit('plan assumptions changed', 'scenario saved from simulator'); toast('Plan updated'); return; }
+  if (b.id === 'applyRealloc') { const r = S.lastRealloc; if (!r || !confirm(`Move ${inr(r.amount_inr)} from ${r.from.name} to ${r.to.name}? This changes both budgets and plan registrations.`)) return;
+    const f = S.ws.campaigns.find(c => c.id === r.from.id), t = S.ws.campaigns.find(c => c.id === r.to.id); f.budget_inr -= r.amount_inr; t.budget_inr += r.amount_inr;
+    f.plan_regs = Math.max(0, Math.round(f.plan_regs - r.attendees_lost / f.show)); t.plan_regs = Math.round(t.plan_regs + r.attendees_gained / t.show); await commit('budget reallocated', `${inr(r.amount_inr)} ${r.from.name} → ${r.to.name}`); toast('Reallocation applied'); return; }
+  if (b.id === 'addTask') return taskForm();
+  if (b.dataset.newTaskFor) { const c = S.ws.campaigns.find(x => x.id === b.dataset.newTaskFor); return taskForm({ campaign_id: c.id, owner: c.owner, priority: 'high' }); }
+  if (b.id === 'resetDemo') { if (!confirm('Reset your 2027 demo workspace to the original simulated scenario? Your tasks and edits in this sandbox are removed. The 2025 historical data is never touched.')) return; S.ws = RG.ops.seed(); S.sim = null; await commit('demo reset', 'workspace restored'); toast('Demo workspace reset'); return; }
+  if (b.id === 'addCamp27') { modal(`<h3>New campaign</h3><form id="newCamp" class="grid2f"><label class="full">Name<input class="cell" name="name" required></label><label>Owner<input class="cell" name="owner"></label><label>Budget ₹<input class="cell" type="number" name="budget_inr" value="0"></label><label>Plan registrations<input class="cell" type="number" name="plan_regs" value="100"></label><label>Show-up (0–1)<input class="cell" type="number" step="0.01" name="show" value="0.75"></label><label>Start<input class="cell" type="date" name="start" value="${S.ws.asOf}"></label><label>End<input class="cell" type="date" name="end" value="2027-03-25"></label><div class="toolbar full"><button class="btn o">Create</button><button class="btn g" type="button" data-close>Cancel</button></div></form>`);
+    $('#newCamp').onsubmit = async ev => { ev.preventDefault(); const f = Object.fromEntries(new FormData(ev.target)); S.ws.campaigns.push({ id: uid('X'), name: f.name, initiative: 'core', kpi: 'cpr', owner: f.owner, objective: '', audience: '', budget_inr: +f.budget_inr, plan_regs: +f.plan_regs, show: +f.show, start: f.start, end: f.end, status: 'active', schedule: [[f.start, 0], [f.end, 1]] }); closeModal(); await commit('campaign created', f.name); }; return; }
+  if (b.id === 'addWeek') { const cid = b.dataset.cid, wk = weekStart($('#newWeek').value || S.ws.asOf), id = `${cid}-${wk}`; if (S.ws.weekly.some(w => w.id === id)) return toast('That week already exists');
+    S.ws.weekly.push({ id, campaign_id: cid, week: wk, spend_inr: 0, registrations: 0, duplicates: 0, confirmed: 0, units: 0, units2: null }); await commit('week added', id); openCampaign(cid); return; }
+  if (b.dataset.saveWeek != null) { const row = b.closest('tr'); const w = S.ws.weekly.find(x => x.id === row.dataset.wid); row.querySelectorAll('[data-f]').forEach(i => { w[i.dataset.f] = Number(i.value) || 0; }); await commit('performance updated', `${w.campaign_id} week ${w.week}: ${w.registrations} regs, ${w.units ?? '–'} units`); openCampaign(w.campaign_id); toast('Saved; decisions and forecast recalculated'); return; }
+  const card = b.closest('.task');
+  if (card) { const t = S.ws.tasks.find(x => x.id === card.dataset.tid); if (!t) return;
+    if (b.dataset.setStatus) { t.status = b.dataset.setStatus; t.updated_at = new Date().toISOString(); await commit('task status', `${t.title} → ${statusLabel(t.status)}`); return; }
+    if (b.dataset.editTask != null) return taskForm(t);
+    if (b.dataset.delTask != null) { if (!confirm('Delete this task?')) return; S.ws.tasks = S.ws.tasks.filter(x => x.id !== t.id); await commit('task deleted', t.title); return; } }
+  if (b.id === 'startReview' || b.id === 'startReview2') return tour(0);
+  if (b.dataset.tour != null) return tour(Number(b.dataset.tour));
+  if (b.dataset.confirm) return confirmProposal(b.dataset.confirm, b);
+  if (b.dataset.dismiss) { const card2 = b.closest('.action'); if (card2) card2.innerHTML = '<span class="muted">Dismissed. Nothing was changed.</span>'; return; }
+});
 
-// ---------- copilot ----------
-function context() {
-  const M = S.M || compute(S.data, S.asOf);
-  const camp = x => ({ id: x.c.id, name: x.c.name, channel: x.c.channel, owner: x.c.owner, status: x.c.status, planned_budget_inr: x.c.budget_inr ?? null, notes: x.c.notes || '',
-    spend_inr: x.spend, impressions: x.impressions, clicks: x.clicks, landing_sessions: x.sessions, form_starts: x.reg_starts, identified_people: x.identified, registrations: x.registrations,
-    status_now: { confirmed: x.confirmed, cancelled: x.cancelled, waitlisted: x.waitlisted, interested: x.interested }, verified_visitors: M.phase === 'pre' ? 'not yet (event not started)' : x.visitors,
-    rates: Object.fromEntries(Object.entries(x.rates).map(([k, v]) => [k, r3(v)])), cost_per_registration_inr: x.cpr && Math.round(x.cpr), cost_per_visitor_inr: x.cpv && Math.round(x.cpv), share_of_spend: r3(x.share),
-    bottleneck: x.bottleneck ? { stage: x.bottleneck.label, rate: r3(x.bottleneck.rate), portfolio_rate: r3(x.bottleneck.portfolio) } : null, recommendation: x.rec, last_7_days: x.last7, previous_7_days: x.prev7, engagement_events: x.eng });
-  const wk = {}; for (const d of M.regDates) { const w = weekStart(d); wk[w] = (wk[w] || 0) + 1; }
-  const sp = {}; for (const d of S.data.daily) if (d.date <= S.asOf) { const w = weekStart(d.date); sp[w] = (sp[w] || 0) + (+d.spend_inr || 0); }
-  const weeks = [...new Set([...Object.keys(wk), ...Object.keys(sp)])].sort();
-  return { app: 'Rangmela Growth Center (attendee growth)', dataset: 'CampusFest 2025 attendee data (fictional, provided by the brief) plus any edits made in the app', event: EVENT, as_of_end_of_day_IST: S.asOf, phase: M.phase,
-    targets_in_force: M.target, all_target_versions: S.data.targets, totals: { ...M.tot, rates: Object.fromEntries(Object.entries(M.tot.rates).map(([k, v]) => [k, r3(v)])), blended_cost_per_campaign_visitor_inr: M.tot.campaign_visitors ? Math.round(M.tot.spend / M.tot.campaign_visitors) : null },
-    projection: M.proj, campaigns: M.list.map(camp), weekly: weeks.map(w => ({ week_starting: w, registrations: wk[w] || 0, spend_inr: sp[w] || 0 })), reallocation_suggestion: M.realloc,
-    decision_rules: 'scale if cost per result ≤ 0.8× blended and show-up ≥ 70% (or confirmed rate ≥ portfolio before the event); stop if ≥ 1.8× blended or show-up < 55%; otherwise change, fixing the bottleneck stage. Bottleneck = stage 15%+ below portfolio rate.',
-    open_tasks: S.data.tasks.filter(t => t.status !== 'done').map(t => ({ title: t.title, owner: t.owner, due: t.due, status: t.status, campaign_id: t.campaign_id, priority: t.priority })),
-    campaign_owners: [...new Set(S.data.campaigns.map(c => c.owner).filter(Boolean))], recent_changes: S.data.activity.slice(-10),
-    not_in_data: ['age, gender, college, city or any demographics', 'ticket price, revenue, sponsor deals', 'survey or satisfaction feedback', 'competitor fests', 'unique reach across days (reach is per-day platform-reported)', 'cost of anything except marketing spend', 'reasons why a person cancelled'] };
+// ---------------- guided review ----------------
+const TOUR = [
+  ['Historical data', 'CampusFest 2025 from the original dataset: 2,050 verified attendees, ₹2,74,000 net spend. The Data tab re-checks five benchmark dates live.', () => { S.env = 'hist2025'; S.tab.hist2025 = 'data'; render(); }],
+  ['Growth dashboard', 'Rangmela ’27 command center: are we on track for 3,000, where is the forecast coming from, what needs a decision now?', () => { S.env = 'ops2027'; S.tab.ops2027 = 'command'; render(); }],
+  ['Campaign diagnosis', 'The decision column is computed from slide-3 thresholds. Open the campaign that is below its stop line.', () => { S.env = 'ops2027'; S.tab.ops2027 = 'campaigns'; render(); const x = S.M.list.find(y => y.decision === 'STOP'); if (x) openCampaign(x.id); }],
+  ['AI Copilot', 'Ask why it is underperforming. The Copilot calls the same engine through tools and shows its numbers.', () => { closeModal(); const x = S.M.list.find(y => y.decision === 'STOP') || S.M.list[0]; openChat(); ask(`Why is ${x.name} underperforming, and what should we do?`); }],
+  ['Task creation', 'Ask the Copilot to create a task for the owner, review the card, then Confirm. It appears in Tasks and survives a refresh.', () => { openChat(); ask('Create a task for the owner to act on that, due in 3 days.'); }],
+  ['Updated analytics', 'Edit the campaign’s weekly numbers (e.g. raise entries) and Save: the decision, forecast and the Copilot’s next answer all change.', () => { closeChat(); S.env = 'ops2027'; S.tab.ops2027 = 'campaigns'; render(); const x = S.M.list.find(y => y.decision === 'STOP') || S.M.list[0]; openCampaign(x.id); }],
+];
+function tour(i) {
+  const [title, text, go] = TOUR[i]; go();
+  $('#tour').hidden = false;
+  $('#tour').innerHTML = `<div class="tour-head"><b>Review ${i + 1}/${TOUR.length}: ${title}</b><button data-close-tour aria-label="Close">×</button></div><div>${text}</div><div class="toolbar">${i ? `<button class="btn sm g" data-tour="${i - 1}">Back</button>` : ''}${i < TOUR.length - 1 ? `<button class="btn sm o" data-tour="${i + 1}">Next: ${TOUR[i + 1][0]}</button>` : '<button class="btn sm o" data-close-tour>Finish</button>'}</div>`;
 }
-function md(s) {
-  return esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^#{1,4}\s*(.+)$/gm, '<b>$1</b>').replace(/^\s*[-*]\s+/gm, '• ').replace(/`([^`]+)`/g, '<code>$1</code>');
-}
+document.addEventListener('click', e => { if (e.target.closest('[data-close-tour]')) $('#tour').hidden = true; });
+
+// ---------------- Copilot (Gemini function calling; tools run here on the shared engine) ----------------
+function openChat() { document.body.classList.add('chat-open'); }
+function closeChat() { document.body.classList.remove('chat-open'); }
+$('#openChat').onclick = () => (document.body.classList.contains('chat-open') ? closeChat() : openChat());
+$('#closeChat').onclick = closeChat;
+const SUGGEST = ['Are we on track for 3,000? Show the working.', 'Why is the weakest City Tour city underperforming?', 'Which campaign should get the remaining money, and why?', 'What happens if City Tour sponsor funding fails?', 'What happens if beds drop to 1,000 a night?', 'In 2025, how many verified attendees were there by end of 12 April?', 'Why is final 2025 spend lower than on 11 April?', 'Why did a specific person decide not to attend?'];
+function buildChips() { $('#chips').innerHTML = SUGGEST.map(q => `<button type="button" class="chipq">${esc(q)}</button>`).join(''); $('#chips').onclick = e => { const b = e.target.closest('.chipq'); if (b) ask(b.textContent); };
+  addMsg('bot', 'I answer from the app’s own data by calling the same calculation engine as the dashboard, show the numbers I used, and can draft tasks or campaign changes. Nothing is saved until you press Confirm.'); }
 function addMsg(role, html, cls = '') { const d = document.createElement('div'); d.className = 'msg ' + (role === 'user' ? 'user' : 'bot') + ' ' + cls; d.innerHTML = html; $('#chatBody').appendChild(d); $('#chatBody').scrollTop = 1e9; return d; }
+function md(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^#{1,4}\s*(.+)$/gm, '<b>$1</b>').replace(/^\s*[-*]\s+/gm, '• ').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>'); }
+$('#chatForm').onsubmit = e => { e.preventDefault(); ask($('#chatInput').value); };
+$('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask($('#chatInput').value); } });
+
+const brief = x => ({ id: x.id, name: x.name, owner: x.owner, status: x.status, decision: x.decision, why: x.reasons, budget_inr: x.budget_inr, spend_inr: x.spend, registrations: x.registrations, duplicates: x.duplicates, confirmed: x.confirmed, cost_per_registration: U.rnd(x.cpr), plan_registrations: x.plan_regs, plan_attendees: x.plan_att, forecast_attendees: x.forecast_att, forecast_basis: x.forecast_basis, kpi: x.kpi_label, thresholds: x.thresholds,
+  last_week: x.last_week && { week: x.last_week.week, spend: x.last_week.spend_inr, registrations: x.last_week.registrations, units: x.last_week.units }, previous_week: x.prev_week && { week: x.prev_week.week, spend: x.prev_week.spend_inr, registrations: x.prev_week.registrations, units: x.prev_week.units },
+  sponsor: x.c.sponsor || null, risks: x.c.risks, dependencies: x.c.dependencies, experiment: x.c.experiment });
+const hBrief = (M) => ({ as_of_end_of_day_IST: M.asOf, phase: M.phase, target_in_force: M.target, identified_external_people: M.tot.identified, unique_registered_people: M.tot.registrations, registration_records: M.tot.registration_records, confirmed_registrations: M.tot.confirmed_registrations, confirmed_people: M.tot.confirmed_people,
+  status_now: { confirmed: M.tot.confirmed, cancelled: M.tot.cancelled, waitlisted: M.tot.waitlisted, interested: M.tot.interested }, verified_external_attendees: M.tot.visitors, unattributed_attendees: M.tot.unattributed_visitors, campaign_attributed_attendees: M.tot.campaign_visitors, confirmed_registrants_who_attended: M.tot.confirmed_attended,
+  confirmed_showup_rate: U.r3(M.tot.rates.confirmed_showup), net_spend_inr: M.tot.spend, posted_debits_inr: M.tot.debits, credits_inr: M.tot.credits, cost_per_verified_attendee: M.cost_per_verified_attendee && Math.round(M.cost_per_verified_attendee * 100) / 100, cost_per_attributed_attendee: M.cost_per_attributed_attendee && Math.round(M.cost_per_attributed_attendee * 100) / 100,
+  target_achievement: U.r3(M.target_achievement), projection_if_before_event: M.proj, anonymous_counts_not_people: { impressions: M.tot.impressions, clicks: M.tot.clicks, sessions: M.tot.sessions, reach_summed: M.tot.reach_reported_sum } });
+const TOOLS = {
+  get_current_view: () => ({ environment: S.env === 'ops2027' ? 'Rangmela 2027 command center (SIMULATED operations)' : 'CampusFest 2025 historical (original dataset)', as_of: asOf(), tab: S.tab[S.env], data_version: S.dataVersion, workspace_updated_at: S.ws.updated_at, today_real: today() }),
+  hist_snapshot: ({ as_of } = {}) => { const d = clampHist(as_of); return { source: 'CampusFest 2025 original dataset', ...hBrief(RG.hist.compute(S.hist, d)) }; },
+  hist_campaigns: ({ as_of } = {}) => { const M = RG.hist.compute(S.hist, clampHist(as_of)); return { as_of: M.asOf, attribution: 'campaign recorded on the check-in', campaigns: M.list.map(x => ({ id: x.c.id, name: x.c.name, owner: x.c.owner, spend_inr: x.spend, registered_people: x.registrations, confirmed: x.confirmed, verified_attendees: M.phase === 'pre' ? null : x.visitors, cost_per_attendee: U.rnd(x.cpv), cost_per_registration: U.rnd(x.cpr), registered_to_attended: U.r3(x.rates.reg_to_visit), confirmed_to_attended: U.r3(x.rates.confirmed_to_visit), bottleneck: x.bottleneck && x.bottleneck.label, call: x.rec.call, why: x.rec.reasons, last_7_days: x.last7, previous_7_days: x.prev7 })) }; },
+  hist_compare_dates: ({ date_a, date_b }) => ({ a: hBrief(RG.hist.compute(S.hist, clampHist(date_a))), b: hBrief(RG.hist.compute(S.hist, clampHist(date_b))) }),
+  hist_daily_attendance: () => { const M = RG.hist.compute(S.hist, '2025-04-20'); let c = 0; return { new_verified_attendees_by_first_day: M.visitorsByFirstDay, cumulative: Object.fromEntries(Object.keys(M.visitorsByFirstDay).sort().map(d => [d, (c += M.visitorsByFirstDay[d])])) }; },
+  ops_overview: () => { const M = RG.ops.compute(S.ws); return { simulated: true, label: S.ws.label, as_of: M.asOf, totals: M.totals, forecast: M.forecast, budget: M.budget, alerts: M.alerts, overdue_tasks: M.overdue_tasks, plan_base: { unique_registrations: M.plan.funnel.unique_registrations, projected_attendees: M.plan.funnel.projected_attendees, commit: M.plan.commit_target, pace_gate_26feb: M.plan.pace_gate_26feb } }; },
+  ops_campaigns: ({ campaign_id } = {}) => { const M = RG.ops.compute(S.ws); const L = M.list.filter(x => !campaign_id || x.id === campaign_id || x.name.toLowerCase().includes(String(campaign_id).toLowerCase())); return { simulated: true, as_of: M.asOf, campaigns: L.map(brief), valid_ids: M.list.map(x => `${x.id} = ${x.name}`) }; },
+  ops_reallocation: ({ from_id, to_id, amount_inr }) => RG.ops.reallocate(S.ws, from_id, to_id, Number(amount_inr) || 0),
+  plan_scenarios: ({ overrides } = {}) => { const o = cleanOverrides(overrides); const base = RG.plan.model(S.ws.assumptions), sc = RG.plan.scenarios({ ...capOf(S.ws.assumptions), ...o }); const what = RG.plan.model({ ...S.ws.assumptions, ...o });
+    const f = m => ({ unique_registrations: m.funnel.unique_registrations, confirmed: m.funnel.confirmed_registrations, projected_attendees: m.funnel.projected_attendees, capacity_cut: m.funnel.capacity_cut, busiest_night_beds: Math.max(m.capacity.night_fri, m.capacity.night_sat), festival_cash: m.budget.festival_cash, contingency: m.budget.contingency, city_tour: { full_cities: m.ideas.tour.full_cities, fallback_cities: m.ideas.tour.fallback_cities, attendees: m.ideas.tour.att } });
+    return { applied_overrides: o, saved_plan: f(base), with_overrides: f(what), change_in_attendees: what.funnel.projected_attendees - base.funnel.projected_attendees, scenarios_with_overrides: { downside: f(sc.downside), base: f(sc.base), stretch: f(sc.stretch) }, assumption_names: Object.keys(RG.ASSUMPTION_META) }; },
+  budget_breakdown: () => { const M = RG.ops.compute(S.ws); return { plan_lines: M.plan.budget.lines, festival_cash: M.plan.budget.festival_cash, limit: M.budget.limit, contingency: M.budget.contingency, spent_to_date_simulated: M.budget.spent, third_party_not_secured: M.plan.budget.third_party, sponsors: M.budget.sponsor, free_passes: M.plan.budget.in_kind_free_passes }; },
+  capacity: ({ overrides } = {}) => { const o = cleanOverrides(overrides); const m = RG.plan.model({ ...S.ws.assumptions, ...o }); return { applied_overrides: o, capacity: m.capacity, capacity_cut: m.funnel.capacity_cut, projected_attendees: m.funnel.projected_attendees }; },
+  list_tasks: ({ status, owner, campaign_id } = {}) => ({ as_of: S.ws.asOf, tasks: S.ws.tasks.filter(t => (!status || t.status === status) && (!owner || t.owner === owner) && (!campaign_id || t.campaign_id === campaign_id)).map(t => ({ ...t, overdue: t.status !== 'done' && t.due < S.ws.asOf })) }),
+  calculate: ({ expression }) => RG.calculate(expression),
+  propose_task: (a) => { const id = 'P-' + uid(''); S.ws.proposals = S.ws.proposals || {}; S.ws.proposals[id] = { kind: 'task', ...a, created_at: new Date().toISOString() }; S.turnProposals.push(id); return { proposal_id: id, status: 'shown to the user as a card; NOT created until they press Confirm' }; },
+  propose_campaign_update: (a) => { const c = S.ws.campaigns.find(x => x.id === a.campaign_id); if (!c) return { error: 'unknown campaign_id', valid_ids: S.ws.campaigns.map(x => x.id) }; const id = 'P-' + uid(''); S.ws.proposals = S.ws.proposals || {}; S.ws.proposals[id] = { kind: 'campaign', ...a, created_at: new Date().toISOString() }; S.turnProposals.push(id); return { proposal_id: id, status: 'shown as a card; NOT applied until the user presses Confirm' }; },
+};
+function clampHist(d) { if (!d) return S.histAsOf; d = String(d).slice(0, 10); return d < '2025-01-15' ? '2025-01-15' : d > '2025-04-20' ? '2025-04-20' : d; }
+function cleanOverrides(o) { const out = {}; for (const [k, v] of Object.entries(o || {})) if (k in RG.PRESETS.base && k !== 'label' && isFinite(Number(v))) out[k] = Number(v); return out; }
+
 async function ask(q) {
-  if (S.busy || !q.trim()) return; S.busy = true; $('#chatInput').value = '';
-  S.chat.push({ role: 'user', content: q }); addMsg('user', esc(q)); const wait = addMsg('bot', '<span class="muted">Checking the data…</span>');
+  q = String(q || '').trim(); if (S.busy || !q) return; S.busy = true; $('#chatInput').value = ''; openChat();
+  addMsg('user', esc(q)); const wait = addMsg('bot', '<span class="muted">Checking the data…</span>');
+  const mark = S.chat.length; S.chat.push({ role: 'user', parts: [{ text: q }] }); S.turnProposals = []; const used = [];
   try {
-    const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages: S.chat, context: context() }) });
-    const j = await r.json().catch(() => ({ error: 'The copilot service did not answer (is /api/chat deployed?)' }));
-    if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
-    S.chat.push({ role: 'assistant', content: j.text }); if (j.model) $('#chatModel').textContent = j.model;
-    const acts = []; const text = j.text.replace(/```action\s*([\s\S]*?)```/g, (_, body) => { try { acts.push(JSON.parse(body.trim())); } catch (e) { /* ignore bad block */ } return ''; }).trim();
-    wait.innerHTML = md(text) + (j.calc ? `<div class="calc">calculation: ${esc(j.calc).slice(0, 600)}</div>` : '');
-    acts.forEach(a => actionCard(wait, a));
-  } catch (err) { wait.className = 'msg bot err'; wait.textContent = 'Copilot error: ' + err.message; S.chat.pop(); }
+    for (let round = 0; round < 7; round++) {
+      const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: S.chat.slice(-40), view: TOOLS.get_current_view() }) });
+      const j = await r.json().catch(() => ({ error: 'The Copilot service did not answer.' }));
+      if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+      if (j.model) $('#chatModel').textContent = ' · ' + j.model;
+      S.chat.push(j.content);
+      const calls = (j.content.parts || []).filter(p => p.functionCall);
+      if (!calls.length) { const text = (j.content.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('\n').trim();
+        wait.innerHTML = md(text || '(no answer)') + (used.length ? `<div class="tools">data used: ${used.map(esc).join(', ')}</div>` : ''); S.turnProposals.forEach(id => actionCard(wait, id)); break; }
+      wait.innerHTML = `<span class="muted">Calling ${calls.map(c => esc(c.functionCall.name)).join(', ')}…</span>`;
+      const resp = calls.map(c => { const fn = TOOLS[c.functionCall.name]; let out; try { out = fn ? fn(c.functionCall.args || {}) : { error: 'unknown tool' }; } catch (err) { out = { error: String(err.message || err) }; } used.push(c.functionCall.name); return { functionResponse: { name: c.functionCall.name, response: { result: out, data_version: S.dataVersion } } }; });
+      S.chat.push({ role: 'user', parts: resp });
+      if (round === 6) wait.innerHTML = '<span class="muted">Stopped after too many tool calls. Please ask a narrower question.</span>';
+    }
+  } catch (err) { wait.className = 'msg bot err'; wait.textContent = 'Copilot error: ' + err.message + ' The dashboard still works; try again in a moment.'; S.chat.length = mark; }
   S.busy = false;
 }
-function actionCard(host, a) {
-  const box = document.createElement('div'); box.className = 'action';
-  const camp = id => (S.data.campaigns.find(c => c.id === id) || {}).name || id || '—';
-  if (a.type === 'create_task') box.innerHTML = `<b>Proposed task</b><br>${esc(a.title)}<br><span class="muted">Owner: ${esc(a.owner || 'unassigned')} · due ${esc(a.due || '–')} · ${esc(a.priority || 'medium')} · ${esc(camp(a.campaign_id))}</span>${a.notes ? `<br><span class="muted">${esc(a.notes)}</span>` : ''}`;
-  else if (a.type === 'update_campaign') box.innerHTML = `<b>Proposed change to ${esc(camp(a.campaign_id))}</b><br>${esc(Object.entries(a.changes || {}).map(([k, v]) => `${k} → ${v}`).join(', '))}`;
-  else return;
-  const ok = document.createElement('button'); ok.className = 'btn sm o'; ok.textContent = 'Confirm';
-  const no = document.createElement('button'); no.className = 'btn sm g'; no.textContent = 'Dismiss';
-  ok.onclick = async () => { ok.disabled = no.disabled = true;
-    if (a.type === 'create_task') { const row = { id: uid('TK-'), title: a.title, owner: a.owner || '', due: a.due || addDays(S.asOf, 7), status: 'todo', priority: a.priority || 'medium', campaign_id: S.data.campaigns.some(c => c.id === a.campaign_id) ? a.campaign_id : null, notes: a.notes || '', source: 'copilot', created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
-      if (await safe(() => Data.upsert('tasks', row))) { await log('task created by copilot', row.title); box.innerHTML = `✓ Task created in Tasks: <b>${esc(row.title)}</b>`; S.chat.push({ role: 'user', content: `(I confirmed. The task "${row.title}" now exists in the Tasks board.)` }); render(); } }
-    else { const c = S.data.campaigns.find(x => x.id === a.campaign_id); if (!c) { box.textContent = 'That campaign no longer exists.'; return; }
-      const allowed = ['status', 'owner', 'budget_inr', 'notes', 'name', 'channel']; const ch = Object.fromEntries(Object.entries(a.changes || {}).filter(([k]) => allowed.includes(k)));
-      if (await safe(() => Data.upsert('campaigns', { ...c, ...ch, updated_at: new Date().toISOString() }))) { await log('campaign updated by copilot', `${c.name}: ${JSON.stringify(ch)}`); box.innerHTML = `✓ ${esc(c.name)} updated`; S.chat.push({ role: 'user', content: `(I confirmed. ${c.name} was updated: ${JSON.stringify(ch)}.)` }); render(); } } };
-  no.onclick = () => { box.innerHTML = '<span class="muted">Dismissed.</span>'; };
-  box.appendChild(document.createElement('br')); box.appendChild(ok); box.appendChild(no); host.appendChild(box);
+function actionCard(host, id) {
+  const p = (S.ws.proposals || {})[id]; if (!p) return; const box = document.createElement('div'); box.className = 'action';
+  const camp = cid => (S.ws.campaigns.find(c => c.id === cid) || {}).name || cid || '–';
+  if (p.kind === 'task') box.innerHTML = `<b>Proposed task</b> <span class="muted">(not created yet)</span><br><b>${esc(p.title)}</b><table class="compact"><tbody><tr><td>Campaign</td><td>${esc(camp(p.campaign_id))}</td></tr><tr><td>Owner</td><td>${esc(p.owner || 'unassigned')}</td></tr><tr><td>Due</td><td>${esc(p.due || '–')}</td></tr><tr><td>Priority</td><td>${esc(p.priority || 'medium')}</td></tr><tr><td>Description</td><td>${esc(p.description || '')}</td></tr><tr><td>Expected impact</td><td>${esc(p.expected_impact || '')}</td></tr><tr><td>Supporting metric</td><td>${esc(p.supporting_metric || '')}</td></tr><tr><td>Done when</td><td>${esc(p.completion_criteria || '')}</td></tr></tbody></table>`;
+  else box.innerHTML = `<b>Proposed change</b> to ${esc(camp(p.campaign_id))} <span class="muted">(not applied yet)</span><br>${Object.entries(p.changes || {}).map(([k, v]) => `${esc(k)} → <b>${esc(v)}</b>`).join(' · ')}<div class="muted">${esc(p.reason || '')}</div>`;
+  box.insertAdjacentHTML('beforeend', `<div class="toolbar"><button class="btn sm o" data-confirm="${id}">Confirm</button><button class="btn sm g" data-dismiss="${id}">Dismiss</button></div>`); host.appendChild(box);
 }
-const CHIPS = ['Which campaigns should we scale, change or stop, and why?', 'Why did we miss the visitor goal?', 'What is the biggest bottleneck for Paid Social?', 'If we move half of Creator Partners’ spend to Student Referrals, what happens?', 'Create a task for the weakest campaign', 'How many visitors came from Kolkata colleges?'];
-$('#chips').innerHTML = CHIPS.map(c => `<button type="button">${esc(c)}</button>`).join('');
-$('#chips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) ask(b.textContent); });
-$('#chatForm').addEventListener('submit', e => { e.preventDefault(); ask($('#chatInput').value); });
-$('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask($('#chatInput').value); } });
-$('#openChat').onclick = () => $('#chat').classList.add('open');
-$('#closeChat').onclick = () => $('#chat').classList.remove('open');
-
-// ---------- boot ----------
-async function loadData() { S.data = normalise(await Data.load()); }
-async function init() {
-  $('#tab-overview').innerHTML = '<div class="loading">Loading data…</div>';
-  try { const r = await fetch('/api/config'); if (r.ok) S.cfg = await r.json(); } catch (e) { S.cfg = {}; }
-  S.seed = await (await fetch('data/seed.json')).json(); EVENT = S.seed.event;
-  if (S.cfg.supabaseUrl && S.cfg.supabaseAnonKey && window.supabase) { S.db = window.supabase.createClient(S.cfg.supabaseUrl, S.cfg.supabaseAnonKey); S.mode = 'supabase'; Data = Remote; }
-  try { await loadData(); }
-  catch (e) { console.error(e); toast('Database not reachable; using browser storage'); S.mode = 'local'; Data = Local; await loadData(); }
-  if (S.mode === 'supabase' && !S.data.campaigns.length) {
-    $('#tab-overview').innerHTML = `<div class="card" style="max-width:560px;margin:40px auto"><h3>The database is empty</h3><p>Load the original CampusFest 2025 dataset into Supabase (about 20,000 rows, under a minute).</p><button class="btn o" id="seedNow">Load the 2025 dataset</button><div class="note" id="seedMsg"></div></div>`;
-    $('#seedNow').onclick = async () => { $('#seedNow').disabled = true; try { await Remote.reset((k, n, t) => { $('#seedMsg').textContent = `Loading ${k}: ${n}/${t}`; }); await loadData(); start(); } catch (err) { $('#seedMsg').textContent = 'Failed: ' + err.message + ' (did you run schema.sql?)'; } };
-    return;
+async function confirmProposal(id, btn) {
+  const p = (S.ws.proposals || {})[id]; if (!p) return; btn.disabled = true;
+  if (p.kind === 'task') {
+    if (S.ws.tasks.some(t => t.proposal_id === id)) { btn.closest('.action').innerHTML = '<span class="muted">Already created. No duplicate made.</span>'; return; }
+    const row = { id: uid('TK-'), proposal_id: id, title: p.title, owner: p.owner || '', due: p.due || addDays(S.ws.asOf, 7), status: 'todo', priority: p.priority || 'medium', campaign_id: p.campaign_id || null, description: p.description || '', expected_impact: p.expected_impact || '', supporting_metric: p.supporting_metric || '', completion_criteria: p.completion_criteria || '', source: 'copilot', created_at: new Date().toISOString() };
+    S.ws.tasks.push(row); await commit('task created by Copilot', row.title); btn.closest('.action').innerHTML = `✓ Task created in Tasks: <b>${esc(row.title)}</b>`;
+    S.chat.push({ role: 'user', parts: [{ text: `[app note: the user confirmed proposal ${id}; task "${row.title}" now exists]` }] }); S.chat.push({ role: 'model', parts: [{ text: 'Noted.' }] });
+  } else {
+    const c = S.ws.campaigns.find(x => x.id === p.campaign_id); if (!c) return; if (p.applied) return; const ch = p.changes || {};
+    for (const k of ['status', 'owner']) if (ch[k] != null) c[k] = String(ch[k]); for (const k of ['budget_inr', 'plan_regs']) if (ch[k] != null && isFinite(Number(ch[k]))) c[k] = Number(ch[k]);
+    p.applied = true; await commit('campaign changed by Copilot (confirmed)', `${c.name}: ${JSON.stringify(ch)}`); btn.closest('.action').innerHTML = `✓ Applied to ${esc(c.name)}. Dashboard updated.`;
+    S.chat.push({ role: 'user', parts: [{ text: `[app note: the user confirmed change ${id} to ${c.name}: ${JSON.stringify(ch)}]` }] }); S.chat.push({ role: 'model', parts: [{ text: 'Noted.' }] });
   }
-  start();
 }
-function start() {
-  S.asOf = EVENT.history_end; $('#asof').value = S.asOf; $('#asof').min = EVENT.history_start; $('#asof').max = EVENT.history_end;
-  $('#quick').innerHTML = [['Launch', '2025-01-20'], ['Targets revised', '2025-03-15'], ['Fest eve', '2025-04-11'], ['Final', EVENT.history_end]].map(([l, d]) => `<button data-date="${d}">${l}</button>`).join('');
-  if (!S.cfg.copilot) $('#chatModel').textContent = 'needs GEMINI_API_KEY on the server';
-  addMsg('bot', md('Hi! I answer from the live data on this page (as of the date at the top), show my working, and can draft tasks or campaign changes for you to **confirm**. Try a suggestion below.'));
-  render();
-}
-init();
+
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('#tour').hidden = true; } });
+init().catch(err => { console.error(err); $('#view').innerHTML = `<div class="card bad">Could not start: ${esc(err.message)}</div>`; });
