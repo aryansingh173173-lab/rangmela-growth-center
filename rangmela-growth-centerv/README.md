@@ -65,10 +65,10 @@
 ## 2. Growth Copilot (Gemini)
 
 - **Grounding:** every question sends a fresh JSON snapshot of the *current* app state at the selected date. That covers totals, targets, the projection, per-campaign metrics, rates, bottlenecks, recommendations, weekly series, the reallocation estimate, open tasks, recent edits, and an explicit `not_in_data` list. Change a number in the app and the next answer uses it.
-- **Rules (server-side system prompt in `api/chat.js`):** answer only from the data, and quote numbers with their source. Show the working, using Gemini's code-execution tool for heavier calculations. Label assumptions. Say "the data can't answer that", with what would be needed, when it can't. Recommend scale / change / stop with trade-offs.
+- **Rules (server-side system prompt in `api/chat.js`):** answer only from the data, and quote numbers with their source. Show the working, with every division and multiplication double-checked before answering. Label assumptions. Say "the data can't answer that", with what would be needed, when it can't. Recommend scale / change / stop with trade-offs.
 - **Insight → action:** the model may append an `action` block, either `create_task` or `update_campaign`. The app shows it as a card, and nothing is written until the user presses **Confirm**. The confirmation is fed back into the conversation so follow-ups know it happened.
 - **Safety:** the Gemini key lives only in the Vercel environment and is never sent to the browser.
-- **Model:** `GEMINI_MODEL` if set, otherwise it falls back through `gemini-flash-latest` → `gemini-2.5-flash` → `gemini-2.0-flash`.
+- **Model and speed:** `GEMINI_MODEL` if set, otherwise `gemini-2.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite`. It uses a small reasoning budget (1,536 tokens) so the maths is right while answers still come back in about 2–8 seconds. A 50-second time budget means the function always returns a clear message rather than timing out.
 
 **Suggested test questions:**
 - "Which campaigns should we scale, change or stop?"
