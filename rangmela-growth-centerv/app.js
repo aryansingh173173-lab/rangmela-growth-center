@@ -493,7 +493,7 @@ const TOOLS = {
   calculate: ({ expression }) => RG.calculate(expression),
   propose_task: (a) => { if (!a.owner || !a.due) return { error: 'owner and due are required' }; const id = newProposal('task', a); return { proposal_id: id, status: 'shown to the user as a card; NOT created until they press Confirm' }; },
   propose_budget_transfer: (a) => { const p = RG.ops.previewTransfer(S.ws, a.from_id, a.to_id, Number(a.amount_inr), S.ws.asOf); if (!p.ok) return { rejected: true, reason: p.reason, from_balance: p.from_balance }; const id = newProposal('transfer', { from_id: a.from_id, to_id: a.to_id, amount_inr: p.amount_inr, reason: a.reason || '', preview: p }); return { proposal_id: id, preview: p, status: 'shown as a card; NOT applied until the user presses Confirm (re-validated then)' }; },
-  propose_campaign_update: (a) => { const c = S.ws.campaigns.find(x => x.id === a.campaign_id); if (!c) return { error: 'unknown campaign_id', valid_ids: S.ws.campaigns.map(x => x.id) }; const ch = { ...(a.changes || {}) }; if ('budget_inr' in ch) return { error: 'Budget changes must use propose_budget_transfer (validated against the transferable balance).' }; const id = newProposal('campaign', { ...a, changes: ch }); return { proposal_id: id, status: 'shown as a card; NOT applied until the user presses Confirm' }; },
+  propose_campaign_update: (a) => { const c = S.ws.campaigns.find(x => x.id === a.campaign_id); if (!c) return { error: 'unknown campaign_id', valid_ids: S.ws.campaigns.map(x => x.id) }; const ch = { ...(a.changes || {}) }; if ('budget_inr' in ch) return { error: 'Budget changes must use propose_budget_transfer (validated against the transferable balance).' }; if (ch.status != null && !['active', 'paused', 'stopped', 'planned'].includes(String(ch.status).toLowerCase())) return { error: `status must be one of active, paused, stopped, planned (got "${ch.status}")` }; if (ch.status != null) ch.status = String(ch.status).toLowerCase(); const id = newProposal('campaign', { ...a, changes: ch }); return { proposal_id: id, status: 'shown as a card; NOT applied until the user presses Confirm' }; },
 };
 // Small headline pack sent with the first request of each question (about 2 KB), so simple questions need one model call.
 function pack() {
@@ -530,7 +530,7 @@ async function runAsk(q, userMsg) {
       S.chat.push(j.content);
       const calls = (j.content.parts || []).filter(p => p.functionCall);
       if (!calls.length) { const text = (j.content.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('\n').trim();
-        wait.innerHTML = md(text || '(no answer)') + evidenceCard(results, text) + (used.length ? `<div class="tools">data used: ${used.map(esc).join(', ')}</div>` : '');
+        wait.innerHTML = ruleLine(results, text) + md(text || '(no answer)') + evidenceCard(results, text) + (used.length ? `<div class="tools">data used: ${used.map(esc).join(', ')}</div>` : '');
         S.turnProposals.forEach(id => actionCard(wait, id)); if (S.turnProposals.length) WSStore.save(S.ws);
         if (S.tourStep === 3 || S.tourStep === 4) S.tourFailed = false;
         return { ok: true, proposals: S.turnProposals.slice() }; }
@@ -544,6 +544,16 @@ async function runAsk(q, userMsg) {
     wait.className = 'msg bot err'; wait.innerHTML = `Copilot error: ${esc(err.message)} The dashboard still works. <button class="btn xs o" data-retry="${esc(q)}">Retry</button>`;
     return { ok: false, error: err.message };
   }
+}
+/** If the model's wording does not quote the engine's triggered rule for a campaign it discusses, state it first, verbatim from the engine. */
+function ruleLine(results, text) {
+  const t = String(text || ''), tl = t.toLowerCase(), seen = new Set(), out = [];
+  for (const [name, res] of results) {
+    if (name !== 'ops_campaigns' || !res || !Array.isArray(res.campaigns)) continue;
+    let cs = res.campaigns; if (cs.length > 1) cs = cs.filter(c => tl.includes(c.id.toLowerCase()) || tl.includes(shortName(c.name).toLowerCase()));
+    for (const c of cs.slice(0, 3)) { const e = c.evidence; if (!e || seen.has(c.id) || t.includes(e.triggered_rule)) continue; seen.add(c.id); out.push(`<div class="ruleline"><b>Engine decision:</b> ${esc(c.name)} is ${chip(e.decision)} because <b>${esc(e.triggered_rule)}</b> (simulated, as of ${esc(e.as_of)}).</div>`); }
+  }
+  return out.join('');
 }
 /** Evidence shown under an answer comes from the engine's tool results, not from the model's wording. */
 function evidenceCard(results, text) {
