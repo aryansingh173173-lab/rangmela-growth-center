@@ -530,7 +530,7 @@ async function runAsk(q, userMsg) {
       S.chat.push(j.content);
       const calls = (j.content.parts || []).filter(p => p.functionCall);
       if (!calls.length) { const text = (j.content.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('\n').trim();
-        wait.innerHTML = ruleLine(results, text) + md(text || '(no answer)') + evidenceCard(results, text) + (used.length ? `<div class="tools">data used: ${used.map(esc).join(', ')}</div>` : '');
+        wait.innerHTML = ruleLine(results, text, q) + md(text || '(no answer)') + evidenceCard(results, text, q) + (used.length ? `<div class="tools">data used: ${used.map(esc).join(', ')}</div>` : '');
         S.turnProposals.forEach(id => actionCard(wait, id)); if (S.turnProposals.length) WSStore.save(S.ws);
         if (S.tourStep === 3 || S.tourStep === 4) S.tourFailed = false;
         return { ok: true, proposals: S.turnProposals.slice() }; }
@@ -546,18 +546,28 @@ async function runAsk(q, userMsg) {
   }
 }
 /** If the model's wording does not quote the engine's triggered rule for a campaign it discusses, state it first, verbatim from the engine. */
-function ruleLine(results, text) {
+/** Campaigns a decision question or answer is about, when no campaign tool was called (e.g. answered from the headline pack): evidence comes from the engine directly. */
+function mentionedCampaigns(results, text, q) {
+  if (results.some(([n, r]) => n === 'ops_campaigns' && r && Array.isArray(r.campaigns))) return [];
+  const all = `${q || ''} ${text || ''}`, tl = all.toLowerCase();
+  if (!/\b(STOP|SCALE|CHANGE|MONITOR|INSUFFICIENT DATA)\b/.test(all)) return [];
+  const M = RG.ops.compute(S.ws, S.ws.asOf);
+  return M.list.filter(x => tl.includes(shortName(x.name).toLowerCase()) || new RegExp(`\\b${x.id.toLowerCase()}\\b`).test(tl)).slice(0, 3).map(x => ({ id: x.id, name: x.name, evidence: x.evidence }));
+}
+function ruleLine(results, text, q) {
   const t = String(text || ''), tl = t.toLowerCase(), seen = new Set(), out = [];
-  for (const [name, res] of results) {
-    if (name !== 'ops_campaigns' || !res || !Array.isArray(res.campaigns)) continue;
-    let cs = res.campaigns; if (cs.length > 1) cs = cs.filter(c => tl.includes(c.id.toLowerCase()) || tl.includes(shortName(c.name).toLowerCase()));
+  const groups = results.filter(([n, r]) => n === 'ops_campaigns' && r && Array.isArray(r.campaigns)).map(([, r]) => r.campaigns);
+  const extra = mentionedCampaigns(results, text, q); if (extra.length) groups.push(extra);
+  for (const group of groups) {
+    let cs = group; if (cs.length > 1 && !extra.includes(cs[0])) cs = cs.filter(c => tl.includes(c.id.toLowerCase()) || tl.includes(shortName(c.name).toLowerCase()));
     for (const c of cs.slice(0, 3)) { const e = c.evidence; if (!e || seen.has(c.id) || t.includes(e.triggered_rule)) continue; seen.add(c.id); out.push(`<div class="ruleline"><b>Engine decision:</b> ${esc(c.name)} is ${chip(e.decision)} because <b>${esc(e.triggered_rule)}</b> (simulated, as of ${esc(e.as_of)}).</div>`); }
   }
   return out.join('');
 }
 /** Evidence shown under an answer comes from the engine's tool results, not from the model's wording. */
-function evidenceCard(results, text) {
+function evidenceCard(results, text, q) {
   const items = []; const t = String(text || '').toLowerCase();
+  mentionedCampaigns(results, text, q).forEach(c => items.push(evidenceBlock(c.evidence)));
   for (const [name, out] of results) {
     if (!out || out.error) continue;
     if (name === 'ops_campaigns' && Array.isArray(out.campaigns)) {
