@@ -58,5 +58,42 @@ const dec2 = Object.fromEntries(RG.ops.compute(WS2).list.map(x => [x.id, x.decis
 t('editing performance flips decisions (Patna → STOP, Ranchi → SCALE)', [dec2['T-PAT'], dec2['T-RAN']], ['STOP', 'SCALE']);
 t('forecast responds to edits', RG.ops.compute(WS2).forecast.projected_attendees !== M.forecast.projected_attendees, true);
 t('before the fest, actual attendance is null', M.totals.actual_attendees, null);
-t('reallocation K2 → W1 ₹10k returns net effect', RG.ops.reallocate(WS, 'K2', 'W1', 10000).net_change, v => typeof v === 'number');
+// 5. Release blocker 1: one observability rule
+const at = (d, W = WS) => Object.fromEntries(RG.ops.compute(W, d).list.map(x => [x.id, x]));
+const nov30 = at('2026-11-30');
+t('End Nov: Patna and Ranchi have zero observed registrations', [nov30['T-PAT'].registrations, nov30['T-RAN'].registrations], [0, 0]);
+t('End Nov: pilots are INSUFFICIENT DATA (rounds not held)', [nov30['T-PAT'].decision, nov30['T-RAN'].decision], ['INSUFFICIENT DATA', 'INSUFFICIENT DATA']);
+const gate = at('2026-12-14');
+t('14 Dec gate: Patna SCALE 231, Ranchi STOP 84, Bhubaneswar SCALE 214', ['T-PAT', 'T-RAN', 'T-BBS'].map(k => [gate[k].decision, gate[k].evidence.observed.entries]), [['SCALE', 231], ['STOP', 84], ['SCALE', 214]]);
+const cityWS = (entries, regs, roundDate = '2026-12-01') => { const W = JSON.parse(JSON.stringify(WS)); const c = W.campaigns.find(x => x.id === 'T-PAT'); c.round_date = roundDate; c.start = roundDate; const r = W.weekly.find(x => x.campaign_id === 'T-PAT'); r.units = entries; r.registrations = regs; r.round_date = roundDate; return W; };
+t('99 entries → STOP (window closed)', at('2026-12-14', cityWS(99, 40))['T-PAT'].decision, 'STOP');
+t('200 entries, 24% → CHANGE', at('2026-12-14', cityWS(200, 48))['T-PAT'].decision, 'CHANGE');
+t('200 entries, 25% → SCALE after the window closes', at('2026-12-14', cityWS(200, 50))['T-PAT'].decision, 'SCALE');
+t('200 entries, 25% but window still open → INSUFFICIENT DATA', at('2026-12-07', cityWS(200, 50, '2026-12-05'))['T-PAT'].decision, 'INSUFFICIENT DATA');
+t('open window: entries visible, registrations not counted', [at('2026-12-07', cityWS(200, 50, '2026-12-05'))['T-PAT'].registrations, at('2026-12-07', cityWS(200, 50, '2026-12-05'))['T-PAT'].evidence.observed.entries], [0, 200]);
+t('win-back: cohort not closed on 29 Nov → INSUFFICIENT DATA', at('2026-11-29')['W1'].decision, 'INSUFFICIENT DATA');
+t('win-back: numerator and denominator from the same closed cohort on 30 Nov', at('2026-11-30')['W1'].evidence.observed, { registration_rate: 0.08, registrations: 191, contacts: 2400 });
+t('win-back: wave 2 (sent 7 Dec) excluded at the gate, counted from 21 Dec', [gate['W1'].evidence.observed.contacts, at('2026-12-21')['W1'].evidence.observed.contacts], [2400, 3000]);
+t('pace series uses the same rule (no pilot registrations by 29 Nov)', RG.ops.series(WS, '2026-11-29').pop().observed, RG.ops.compute(WS, '2026-11-29').totals.registrations_gross);
+// 6. Release blocker 2: safe transfers
+const rej = RG.ops.previewTransfer(WS, 'T-RAN', 'W1', 5000);
+t('Ranchi ₹5,000 fully spent at the gate → transfer rejected', [rej.ok, /Nothing is transferable/.test(rej.reason)], [false, true]);
+t('zero amount rejected', RG.ops.previewTransfer(WS, 'K2', 'W1', 0).ok, false);
+t('negative amount rejected', RG.ops.previewTransfer(WS, 'K2', 'W1', -100).ok, false);
+t('same campaign rejected', RG.ops.previewTransfer(WS, 'K2', 'K2', 1000).ok, false);
+t('above balance rejected (K2 has ₹16,500)', [RG.ops.previewTransfer(WS, 'K2', 'W1', 16501).ok, RG.ops.previewTransfer(WS, 'K2', 'W1', 16500).ok], [false, true]);
+t('finished pilot cannot receive cash', RG.ops.previewTransfer(WS, 'K2', 'T-PAT', 1000).ok, false);
+const pv = RG.ops.previewTransfer(WS, 'K2', 'W1', 10000); const after = RG.ops.applyTransfer(WS, 'K2', 'W1', 10000); const reloaded = JSON.parse(JSON.stringify(after));
+t('valid transfer preserves total allocated cash', [pv.allocated_before, pv.allocated_after, RG.ops.compute(reloaded).budget.allocated], [298000, 298000, 298000]);
+t('after apply + reload, forecast equals the preview', RG.ops.compute(reloaded).forecast.projected_attendees, pv.forecast_after);
+// 7. Release blocker 3: structured evidence
+t('Ranchi evidence: STOP triggered by entries 84 < 100 (25% is not the cause)', [gate['T-RAN'].evidence.triggered_rule, /25%/.test(gate['T-RAN'].evidence.triggered_rule), gate['T-RAN'].evidence.as_of], ['entries 84 < 100', false, '2026-12-14']);
+t('evidence carries source and observed values', [/SIMULATED/.test(gate['T-RAN'].evidence.source), gate['T-RAN'].evidence.observed.conversion_7d], [true, 0.179]);
+// 8. Regression: scenarios
+t('stretch at 1,000 beds = 3,869', RG.plan.model({ ...RG.PRESETS.stretch, beds_per_night: 1000 }).funnel.projected_attendees, 3869);
+t('stretch at 1,200 beds = 4,119', RG.plan.model({ ...RG.PRESETS.stretch, beds_per_night: 1200 }).funnel.projected_attendees, 4119);
+t('base without City Tour sponsors = 2,922', RG.plan.model({ tour_sponsor_secured: 0 }).funnel.projected_attendees, 2922);
+t('saved base: 4,021 unique, 3,152 attendees, ₹2,98,000 cash', [RG.plan.model(WS.assumptions).funnel.unique_registrations, RG.plan.model(WS.assumptions).funnel.projected_attendees, RG.plan.model(WS.assumptions).budget.festival_cash], [4021, 3152, 298000]);
+t('opening view separates commitment, base plan, forecast, actual', [gate && RG.ops.compute(WS).headline.commitment, RG.ops.compute(WS).headline.base_plan, typeof RG.ops.compute(WS).headline.forecast_at_date, RG.ops.compute(WS).headline.actual_attendees], [3000, 3152, 'number', null]);
+t('City Tour funding: plan assumes ₹2.4L sponsor + ₹1.8L barter; simulation has signed ₹40k + ₹30k', (f => [f.festival_cash, f.sponsor_cash_assumed, f.mall_barter_assumed, f.sponsor_cash_signed, f.mall_barter_signed])(RG.ops.compute(WS).funding), [60000, 240000, 180000, 40000, 30000]);
 console.log(out.join('\n')); console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
