@@ -75,7 +75,7 @@ export default async function handler(req, res) {
   while (contents.length && contents[0].role !== 'user') contents.shift();
   if (!contents.length) return res.status(400).json({ error: 'No message.' });
   if (JSON.stringify(contents).length > 400000) return res.status(413).json({ error: 'Conversation too long. Clear the chat and ask again.' });
-  const view = payload.view ? `\n\nCURRENT VIEW: ${JSON.stringify(payload.view)}` : '';
+  const view = (payload.view ? `\n\nCURRENT VIEW: ${JSON.stringify(payload.view)}` : '') + (payload.pack ? `\n\nPRELOADED HEADLINE DATA (computed by the app's engine for this request; current; use it directly when it answers the question, call tools for anything more detailed): ${JSON.stringify(payload.pack).slice(0, 6000)}` : '');
   const base = { systemInstruction: { parts: [{ text: RULES + view }] }, contents, tools: TOOLS, toolConfig: { functionCallingConfig: { mode: 'AUTO' } } };
   let last = null, limited = false;
   for (const model of MODELS) {
@@ -89,12 +89,12 @@ export default async function handler(req, res) {
         content.role = 'model'; if (!Array.isArray(content.parts) || !content.parts.length) content.parts = [{ text: '(no answer returned; try rephrasing)' }];
         return res.status(200).json({ content, model, ms: Date.now() - t0 });
       }
-      last = { status, error: json?.error?.message || 'Unknown error', model };
+      last = { status, error: (json?.error?.message || 'Unknown error').slice(0, 300), model };
       if (status === 429) { limited = true; break; }
       if (status === 400 && fast) continue;
       break;
     }
   }
-  if (limited) return res.status(429).json({ error: 'Gemini free-tier rate limit reached on every model. Wait about a minute and ask again.' });
+  if (limited) return res.status(429).json({ error: 'Gemini free-tier quota reached on every model. Wait about a minute and ask again.', detail: last?.error });
   return res.status(502).json({ error: `Gemini call failed (${last?.status} on ${last?.model}): ${last?.error}` });
 }
