@@ -87,7 +87,7 @@ export default async function handler(req, res) {
       if (status === 200) {
         const content = json?.candidates?.[0]?.content || { role: 'model', parts: [{ text: '(no answer returned; try rephrasing)' }] };
         content.role = 'model'; if (!Array.isArray(content.parts) || !content.parts.length) content.parts = [{ text: '(no answer returned; try rephrasing)' }];
-        return res.status(200).json({ content, model, ms: Date.now() - t0 });
+        return res.status(200).json({ content, model, ms: Date.now() - t0, tried: errors });
       }
       last = { status, error: (json?.error?.message || 'Unknown error').slice(0, 300), model }; errors.push(`${model} ${status}: ${last.error.slice(0, 160)}`);
       if (status === 429) { limited = true; break; }
