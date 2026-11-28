@@ -3,8 +3,8 @@
 // declarations, calls Gemini with the key held on the server, and returns the model's turn (text or tool calls).
 // The browser runs any requested tools on the shared engine and sends the results back in the next request.
 
-const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'].filter(Boolean); // separate free-tier quotas: on 429 the next model is tried // separate free-tier quotas: on 429 the next model is tried
-const BUDGET_MS = 50000, PER_CALL_MS = 28000;
+const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean); // separate free-tier quotas: on 429 the next model/key is tried // separate free-tier quotas: on 429 the next model is tried
+const BUDGET_MS = 52000, PER_CALL_MS = 20000;
 
 const RULES = `You are the Growth Copilot inside "Rangmela Growth Center" for Rangmela '27 (a 3-day college fest in Kolkata, 26–28 Mar 2027, goal 3,000 verified attendees).
 Two environments exist and must never be mixed:
@@ -68,8 +68,9 @@ async function callGemini(key, model, body, ms) {
 export default async function handler(req, res) {
   const t0 = Date.now();
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) return res.status(500).json({ error: 'GEMINI_API_KEY is not set on the server.' });
+  // GEMINI_API_KEY may hold several keys separated by commas (each from its own Google project = its own free quota).
+  const keys = String(process.env.GEMINI_API_KEY || '').split(',').map(k => k.trim()).filter(Boolean);
+  if (!keys.length) return res.status(500).json({ error: 'GEMINI_API_KEY is not set on the server.' });
   let payload; try { payload = (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body) || {}; } catch { return res.status(400).json({ error: 'Bad JSON.' }); }
   const contents = Array.isArray(payload.contents) ? payload.contents.filter(c => c && c.role && Array.isArray(c.parts)).slice(-40) : [];
   while (contents.length && contents[0].role !== 'user') contents.shift();
@@ -78,18 +79,21 @@ export default async function handler(req, res) {
   const view = (payload.view ? `\n\nCURRENT VIEW: ${JSON.stringify(payload.view)}` : '') + (payload.pack ? `\n\nPRELOADED HEADLINE DATA (computed by the app's engine for this request; current; use it directly when it answers the question, call tools for anything more detailed): ${JSON.stringify(payload.pack).slice(0, 6000)}` : '');
   const base = { systemInstruction: { parts: [{ text: RULES + view }] }, contents, tools: TOOLS, toolConfig: { functionCallingConfig: { mode: 'AUTO' } } };
   let last = null, limited = false; const errors = [];
-  for (const model of MODELS) {
+  for (const model of MODELS) for (const [ki, key] of keys.entries()) {
+    let retried503 = false;
     for (const fast of [true, false]) {
       const left = BUDGET_MS - (Date.now() - t0);
       if (left < 4000) return res.status(504).json({ error: 'The AI model is slow right now. Please ask again.' });
-      const generationConfig = { temperature: 0.2, maxOutputTokens: 4096, ...(fast ? { thinkingConfig: { thinkingBudget: 1024 } } : {}) };
+      const gen3 = /gemini-3|latest/.test(model);
+      const generationConfig = { temperature: 0.2, maxOutputTokens: 4096, ...(fast ? { thinkingConfig: gen3 ? { thinkingLevel: 'low' } : { thinkingBudget: 1024 } } : {}) };
       const { status, json } = await callGemini(key, model, { ...base, generationConfig }, Math.min(PER_CALL_MS, left - 1500));
       if (status === 200) {
         const content = json?.candidates?.[0]?.content || { role: 'model', parts: [{ text: '(no answer returned; try rephrasing)' }] };
         content.role = 'model'; if (!Array.isArray(content.parts) || !content.parts.length) content.parts = [{ text: '(no answer returned; try rephrasing)' }];
         return res.status(200).json({ content, model, ms: Date.now() - t0, tried: errors });
       }
-      last = { status, error: (json?.error?.message || 'Unknown error').slice(0, 300), model }; errors.push(`${model} ${status}: ${last.error.slice(0, 160)}`);
+      last = { status, error: (json?.error?.message || 'Unknown error').slice(0, 300), model }; errors.push(`${model}${keys.length > 1 ? ' key' + (ki + 1) : ''} ${status}: ${last.error.slice(0, 120)}`);
+      if (status === 503 && !retried503) { retried503 = true; await new Promise(r => setTimeout(r, 1500)); continue; }
       if (status === 429) { limited = true; break; }
       if (status === 400 && fast) continue;
       break;
