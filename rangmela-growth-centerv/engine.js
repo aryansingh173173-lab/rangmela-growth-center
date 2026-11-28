@@ -245,6 +245,8 @@
     per_reel: { scale: '≥ 25 per reel', change: '10 to < 25', stop: '< 10 per reel', min_sample: '≥ 2 reels whose 7-day window has closed', window: '7 days after each reel' },
     cpr: { scale: 'cost per registration ≤ 0.8× plan AND pace ≥ 100% of plan', change: 'pace < 80% of plan', stop: 'cost per registration ≥ 1.8× plan', min_sample: '≥ 30 registrations and ≥ 4 weeks live', window: 'closed weeks, cumulative' },
   };
+  /** Last day of the simulated posted ledger. Money can only be moved against the latest posted ledger; earlier dates are historical snapshots (preview only). */
+  const SIM_LEDGER_AS_OF = '2026-12-14';
   const OBS_RULE = 'A simulated record counts only after it is observable at the end of the selected day (IST): weekly records when the week closes (Sunday); City Tour entries on the round day and its registrations when the 7-day window closes; win-back contacts when sent and their registrations when the 14-day cohort closes.';
 
   function opsSeed() {
@@ -295,7 +297,7 @@
       { id: 'TK-3', title: 'Recruit 6 replacement ambassadors', owner: 'Meera Iyer', due: '2026-12-18', status: 'todo', priority: 'medium', campaign_id: 'A1', description: 'Active ambassadors fell from 40 to 33.', expected_impact: 'Back to 40 active', supporting_metric: 'Active ambassadors', completion_criteria: '40 active in the leaderboard', source: 'seed' },
       { id: 'TK-4', title: 'Sign reel sponsors for February', owner: 'Ananya Ghosh', due: '2027-01-31', status: 'todo', priority: 'medium', campaign_id: 'R1', description: 'Need ~₹10k per reel from sponsors.', expected_impact: 'Funds 15 reels at ₹0 cash', supporting_metric: 'Sponsors signed', completion_criteria: '15 reels funded', source: 'seed' },
     ];
-    return { version: 3, simulated: true, label: 'SIMULATED operational data (1 Nov – 14 Dec 2026) for demonstration. Not observed results.', asOf: '2026-12-14', updated_at: new Date().toISOString(),
+    return { version: 3, simulated: true, label: 'SIMULATED operational data (1 Nov – 14 Dec 2026) for demonstration. Not observed results.', asOf: '2026-12-14', ledger_as_of: SIM_LEDGER_AS_OF, updated_at: new Date().toISOString(),
       assumptions: { ...PRESETS.base }, campaigns, weekly: W, tasks, activity: [{ id: 'L0', at: new Date().toISOString(), kind: 'workspace created', detail: 'Simulated 2027 scenario loaded' }], proposals: {}, transfers: [] };
   }
 
@@ -327,16 +329,24 @@
     const alloc = +c.budget_inr || 0, oblig = +c.obligations_inr || 0;
     return { allocation: alloc, posted_spend: posted, obligations: oblig, transferable: Math.max(0, alloc - posted - oblig) };
   }
+  /** Latest posted ledger date: the simulation's ledger close, or the latest posting if someone recorded a later one. */
+  function ledgerDate(WS) {
+    let d = WS.ledger_as_of || SIM_LEDGER_AS_OF; const byId = Object.fromEntries(WS.campaigns.map(c => [c.id, c]));
+    for (const w of WS.weekly) { const a = observability(w, byId[w.campaign_id]).activity_on; if (a > d) d = a; }
+    return d;
+  }
+  const isHistorical = (WS, asOf) => !!asOf && asOf < ledgerDate(WS);
 
   function opsCompute(WS, asOfIn) {
     const asOf = asOfIn || WS.asOf; const P = planModel(WS.assumptions);
     const rows = observedRows(WS, asOf);
+    const ledger = ledgerDate(WS), historical = asOf < ledger, rowsL = historical ? observedRows(WS, ledger) : rows;
     const out = [];
     for (const c of WS.campaigns) {
       const R = rows.filter(r => r.campaign_id === c.id).sort((a, b) => a.week.localeCompare(b.week));
       const s = k => R.reduce((a, r) => a + (+r[k] || 0), 0);
       const x = { c, id: c.id, name: c.name, initiative: c.initiative, owner: c.owner, status: c.status, budget_inr: +c.budget_inr || 0, spend: s('spend_inr'), registrations: s('registrations'), duplicates: s('duplicates'), confirmed: s('confirmed'), pending_registrations: s('pending_registrations'), weeks: R };
-      x.balance = balanceOf(c, rows);
+      x.balance = balanceOf(c, rows); x.ledger_balance = historical ? balanceOf(c, rowsL) : x.balance;
       x.unique_registrations = x.registrations - x.duplicates; x.cpr = div(x.spend, x.registrations); x.confirm_rate = div(x.confirmed, x.registrations);
       x.plan_regs = +c.plan_regs || 0; x.plan_att = Math.round(x.plan_regs * c.show); x.plan_cpr = div(x.budget_inr, x.plan_regs);
       const closedR = R.filter(r => !r.results_pending);
@@ -384,16 +394,18 @@
       mall_barter_signed: tourCamps.filter(c => c.barter && c.barter.status === 'signed').reduce((a, c) => a + (+c.barter.value || 0), 0),
       cities_signed: tourCamps.filter(c => c.sponsor && c.sponsor.status === 'signed').map(c => c.name.replace('City Tour · ', '').replace(' (pilot)', '')),
       not_signed: tourCamps.filter(c => (c.sponsor && c.sponsor.status !== 'signed') || (c.barter && c.barter.status !== 'signed')).map(c => `${c.name.replace('City Tour · ', '').replace(' (pilot)', '')}: sponsor ${c.sponsor ? c.sponsor.status : '–'}, barter ${c.barter ? c.barter.status : '–'}`) };
-    const transfer_sources = out.filter(x => x.balance.transferable > 0).map(x => ({ id: x.id, name: x.name, decision: x.decision, transferable_inr: x.balance.transferable })).sort((a, b) => b.transferable_inr - a.transferable_inr);
+    // Sources are what can actually move: balances on the latest posted ledger (the selected-date balance is shown alongside)
+    const transfer_sources = out.filter(x => x.ledger_balance.transferable > 0).map(x => ({ id: x.id, name: x.name, decision: x.decision, transferable_inr: x.ledger_balance.transferable, transferable_on_selected_date: x.balance.transferable })).sort((a, b) => b.transferable_inr - a.transferable_inr);
     const transfer_targets = out.filter(x => x.plan_cpr && x.c.status !== 'stopped' && !(x.c.end && x.c.end < asOf) && ['SCALE', 'MONITOR'].includes(x.decision)).map(x => ({ id: x.id, name: x.name, decision: x.decision, plan_cost_per_registration: rnd(x.plan_cpr), show_up: x.c.show })).sort((a, b) => a.plan_cost_per_registration / a.show_up - b.plan_cost_per_registration / b.show_up);
     return { env: 'ops2027', simulated: true, asOf, plan: P, list: out, observability_rule: OBS_RULE,
+      ledger: { as_of: ledger, historical, transfers: historical ? `Historical snapshot (end of ${asOf}): transfers can be previewed but not applied. Writes are checked against the latest posted ledger (${ledger}).` : `Transfers are checked against the latest posted ledger (${ledger}).` },
       headline: { commitment: 3000, base_plan: P.funnel.projected_attendees, forecast_at_date: forecast, forecast_date: asOf, actual_attendees: null, actual_note: 'No attendance exists before the fest (26–28 Mar 2027).', stretch, downside: planModel({ ...PRESETS.downside, ...pick(A, ['beds_per_night', 'stay_two_nights', 'stay_fri_only', 'stay_sat_only', 'bed_use', 'outstation_share']) }).funnel.projected_attendees },
       totals: { registrations_gross: regsToDate, duplicate_registrations: dupsToDate, unique_registrations: uniqueToDate, confirmed: confirmedToDate, pending_registrations_window_open: sum(out, 'pending_registrations'), expected_gross_by_now: expectedToDate, pace_vs_plan: div(regsToDate, expectedToDate),
         spend_to_date: spend, cost_per_registration: div(spend, uniqueToDate), actual_attendees: null, actual_note: 'Fest is 26–28 Mar 2027: no attendance exists yet.' },
       forecast: { core_attendees: coreAtt, idea_attendees: ideaAtt, overlap: -overlapAtt, outstation: outst, capacity_cut: -capCut, projected_attendees: forecast,
         committed_target: 3000, base_plan: P.funnel.projected_attendees, stretch_target: stretch,
         gap_to_commit: forecast - 3000, cash_per_projected_attendee: div(committed, forecast), method: 'Σ campaign forecasts (plan × performance index from observable data, or plan if not enough data) + kept walk-ins − overlap − bed cap' },
-      budget: { festival_cash_planned: committed, allocated, limit: A.budget_limit, spent: spend, obligations: sum(out.map(x => x.balance), 'obligations'), transferable: sum(out.map(x => x.balance), 'transferable'), remaining_vs_limit: A.budget_limit - spend, committed_not_spent: committed - spend, contingency: A.budget_limit - committed,
+      budget: { festival_cash_planned: committed, allocated, limit: A.budget_limit, spent: spend, obligations: sum(out.map(x => x.balance), 'obligations'), transferable: sum(out.map(x => x.balance), 'transferable'), transferable_on_ledger: sum(out.map(x => x.ledger_balance), 'transferable'), remaining_vs_limit: A.budget_limit - spend, committed_not_spent: committed - spend, contingency: A.budget_limit - committed,
         sponsor: WS.campaigns.filter(c => c.sponsor).map(c => ({ campaign: c.name, status: c.sponsor.status, cash: c.sponsor.cash, counted_as_secured: c.sponsor.status === 'signed' })) },
       funding, transfer_sources, transfer_targets, alerts, overdue_tasks: overdue.map(t => ({ id: t.id, title: t.title, owner: t.owner, due: t.due, status: t.status })) };
   }
@@ -501,15 +513,34 @@
     W.transfers = (W.transfers || []).concat({ from: fromId, to: toId, amount_inr: amount, registrations_lost: Math.round(lost), registrations_gained: Math.round(gained) });
     return W;
   }
+  /** What-if on any selected date. Only a preview on the latest posted ledger date (or later) can be applied; earlier dates are historical snapshots. */
   function previewTransfer(WS, fromId, toId, amount, asOfIn) {
-    const asOf = asOfIn || WS.asOf; const v = validateTransfer(WS, fromId, toId, amount, asOf);
-    if (!v.ok) return { ok: false, reason: v.reason, from_balance: v.from_balance };
+    const asOf = asOfIn || WS.asOf; const ledger = ledgerDate(WS), historical = asOf < ledger;
+    const v = validateTransfer(WS, fromId, toId, amount, asOf);
+    const lv = historical ? validateTransfer(WS, fromId, toId, amount, ledger) : v;
+    const ledger_check = { as_of: ledger, ok: lv.ok, reason: lv.ok ? null : lv.reason, transferable_inr: lv.from_balance ? lv.from_balance.transferable : null };
+    if (!v.ok) return { ok: false, can_apply: false, historical, reason: v.reason, from_balance: v.from_balance, as_of: asOf, ledger_as_of: ledger, ledger_check };
     const before = opsCompute(WS, asOf), W2 = applyTransfer(WS, fromId, toId, v.amount), after = opsCompute(W2, asOf);
     const f0 = before.list.find(x => x.id === fromId), t0 = before.list.find(x => x.id === toId), f1 = after.list.find(x => x.id === fromId), t1 = after.list.find(x => x.id === toId);
-    return { ok: true, amount_inr: v.amount, from: { id: fromId, name: f0.name, budget_before: f0.budget_inr, budget_after: f1.budget_inr, transferable_before: v.from_balance.transferable, forecast_attendees_before: f0.forecast_att, forecast_attendees_after: f1.forecast_att },
+    const apply_block = historical ? `Preview only: end of ${asOf} is a historical snapshot. Transfers are saved against the latest posted ledger (${ledger}), where ${lv.ok ? `${inr(lv.from_balance.transferable)} is transferable from ${f0.name}` : (lv.reason.charAt(0).toLowerCase() + lv.reason.slice(1)).replace(/\.$/, '')}. Switch to ${ledger} to apply.` : null;
+    return { ok: true, can_apply: !historical && lv.ok, historical, apply_block, ledger_as_of: ledger, ledger_check, amount_inr: v.amount, from: { id: fromId, name: f0.name, budget_before: f0.budget_inr, budget_after: f1.budget_inr, transferable_before: v.from_balance.transferable, forecast_attendees_before: f0.forecast_att, forecast_attendees_after: f1.forecast_att },
       to: { id: toId, name: t0.name, budget_before: t0.budget_inr, budget_after: t1.budget_inr, forecast_attendees_before: t0.forecast_att, forecast_attendees_after: t1.forecast_att },
       allocated_before: before.budget.allocated, allocated_after: after.budget.allocated, forecast_before: before.forecast.projected_attendees, forecast_after: after.forecast.projected_attendees, net_change: after.forecast.projected_attendees - before.forecast.projected_attendees, as_of: asOf,
       method: 'Computed by applying the transfer to a copy of the workspace and re-running the same engine used after saving. Registrations move at plan cost per registration; new money buys at 70% (diminishing returns). Estimate only.' };
+  }
+  /** The one write path for transfers (Simulator Apply and Copilot Confirm). Pure: takes the freshly loaded saved workspace and returns a new one.
+   *  Refuses historical views, re-checks funds against the latest posted ledger, and ignores a repeated transfer_id. */
+  function commitTransfer(saved, fromId, toId, amount, opts) {
+    const o = opts || {}; const ledger = ledgerDate(saved);
+    if (o.transfer_id && (saved.transfers || []).some(t => t.transfer_id === o.transfer_id)) return { ok: false, duplicate: true, ledger_as_of: ledger, reason: 'This transfer was already applied. Nothing changed.' };
+    const view = [o.asOf, saved.asOf].filter(Boolean).find(d => d < ledger);
+    if (view) return { ok: false, historical: true, ledger_as_of: ledger, reason: `End of ${view} is a historical snapshot: preview only. Switch to ${ledger} (latest posted ledger) to apply a transfer.` };
+    const v = validateTransfer(saved, fromId, toId, amount, ledger);
+    if (!v.ok) return { ok: false, reason: v.reason, from_balance: v.from_balance, ledger_as_of: ledger };
+    const ws = applyTransfer(saved, fromId, toId, v.amount); const rec = ws.transfers[ws.transfers.length - 1];
+    Object.assign(rec, { transfer_id: o.transfer_id || null, checked_against_ledger: ledger, from_transferable_before: v.from_balance.transferable });
+    const M = opsCompute(ws, ws.asOf);
+    return { ok: true, ws, amount: v.amount, ledger_as_of: ledger, from_balance: v.from_balance, forecast: M.forecast.projected_attendees, allocated: M.budget.allocated };
   }
 
   /** Strict arithmetic evaluator for the Copilot: numbers, + - * / ( ) and %. */
@@ -524,6 +555,6 @@
   }
 
   root.RG = { util: { div, r1, r3, rnd, inr, pc, addDays, istDay, weekStart, daysBetween, eod, clamp }, PACE, STAGES, H25, PRESETS, ASSUMPTION_META, EVENT27, KPI, THRESHOLDS,
-    hist: { expandSeed, normalise, compute: histCompute }, plan: { model: planModel, scenarios: planScenarios }, ops: { seed: opsSeed, compute: opsCompute, series: opsSeries, observability, observedRows, balanceOf, validateTransfer, applyTransfer, previewTransfer, expectedShare, OBS_RULE }, calculate };
+    hist: { expandSeed, normalise, compute: histCompute }, plan: { model: planModel, scenarios: planScenarios }, ops: { seed: opsSeed, compute: opsCompute, series: opsSeries, observability, observedRows, balanceOf, validateTransfer, applyTransfer, previewTransfer, commitTransfer, ledgerDate, isHistorical, expectedShare, OBS_RULE }, calculate };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.RG;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
