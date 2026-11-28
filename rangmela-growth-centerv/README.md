@@ -260,7 +260,10 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 ## 7. AI Growth Copilot
 
 **Architecture.**
-- Gemini 2.5 Flash is called from a Vercel function (`api/chat.js`) using **function calling**. The key stays on the server.
+- Gemini is called from a Vercel function (`api/chat.js`) using **function calling**. The key stays on the server.
+- **Model chain:** 2.5 Flash, then 2.5 Flash-Lite, then flash-lite-latest, then 3.8 Flash, then flash-latest. Each model has its own free quota.
+- **Several keys:** `GEMINI_API_KEY` can list several comma-separated keys from different Google projects to multiply the free quota.
+- **Headline pack:** a small summary (about 2 KB) is sent with the first request of each question, so simple questions need one call.
 - The browser runs the requested tools on the shared engine (`TOOLS` in `app.js`) and returns compact results. There are up to 7 tool rounds per question.
 - The full dataset is never sent; the model sees only tool outputs. All arithmetic comes from the engine or the `calculate` tool, a strict expression parser.
 
@@ -327,7 +330,32 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 
 ## 10. Live stress tests (real Gemini, deployed site)
 
-_Filled in after deployment; see the submission summary._
+Run on the deployed site with the real Gemini API, 27–28 Nov 2026. "Pass" means the answer was correct and grounded in tool data.
+
+| # | Question / action | Observed | Result |
+|---|---|---|---|
+| 1 | Unique verified external attendees, 2025 | 2,050 (hist_snapshot, as of 20 Apr) | PASS |
+| 2 | Spend as of 11 April | ₹2,76,500 | PASS |
+| 3 | Why final spend is lower | Credits rose from ₹4,000 to ₹6,500 after 11 Apr, so the net fell by ₹2,500 | PASS |
+| 4 | Budget and target before and after 15 Mar | Budget ₹2.4L → ₹3L correct. A fallback model first called the registration goal the "attendance target"; the tool fields were renamed and it was fixed | PASS after fix |
+| 5 | Lowest-cost 2025 channel | Student Referrals, ₹69 per attendee | PASS |
+| 6–7 | Unattributed attendees and confirmed show-up | 125; 77% (1,925 ÷ 2,500) | PASS |
+| 8 | Cumulative attendees by 12 Apr | 1,430 | PASS |
+| 9 | Why an individual did not attend | "The data can't answer that"; names the survey data needed | PASS |
+| 10 | Which 2027 campaign gets more budget | Patna and Bhubaneswar (SCALE) and core channels, with thresholds | PASS (simulated) |
+| 11 | Beds reduced to 900 | Base is not binding (3,152), with reasoning. The capacity tool now also returns busiest-night beds and the stretch effect | PASS |
+| 12 | City Tour sponsors fail | 3,152 → 2,922 (−230); registrations 4,021 → 3,733 | PASS |
+| 13 | Campaign below its stop line | Ranchi: 84 entries < 100; 17.9% registered | PASS |
+| 14 | Create a task for the owner | Card for Kabir Sen with all 9 fields. Confirm creates 1 task; a repeat confirm says "Already created" | PASS. The due date used the real calendar, so it was fixed to use the simulated date |
+| 15 | Edit Ranchi to 240 entries and 70 registrations, then ask again | STOP → SCALE, forecast 3,155 → 3,295. The Copilot re-fetched and flagged its earlier answer as outdated | PASS |
+| 16 | Unrelated (Kolkata weather) | "The data can't answer that" | PASS |
+| 17 | Multi-step across both datasets | First try: a fallback model used registrations to date and recomputed show-up as 82%. Fixed with exact rates and a base vs to-date rule. Retest: 4,021 × 0.893 × 0.77 = 2,765, 235 short of 3,000 | PASS after fix |
+| 18 | Refresh persistence | The confirmed task reloads from the Supabase workspace | PASS |
+
+**API failure handling (also tested live):**
+- On a rate limit (429) the server tries the next model or key, and the browser retries once after 15 s.
+- When every model is exhausted, the user sees a clear message and the dashboard keeps working.
+- Google's per-model errors are returned in `detail`, so the cause is visible.
 
 ## 11. Assumptions and sources
 
@@ -376,7 +404,8 @@ _Filled in after deployment; see the submission summary._
   - The diminishing-returns factor (0.7) in reallocation is an assumption.
 - **Copilot:**
   - The model can still word things imperfectly, but its numbers come from tools.
-  - The free Gemini tier can rate-limit (the app shows a clear message).
+  - **The Gemini free tier is the main risk.** On 28 Nov the daily quota for 2.5 Flash was used up by testing, so answers came from Flash-Lite, which words things slightly less precisely. Enabling billing on the AI Studio project, or adding keys from other projects, removes this.
+  - When every model is exhausted the app shows a clear message.
 - **Future work:**
   - Authentication and team workspaces.
   - Ingestion of real registration data.
