@@ -23,7 +23,7 @@ const WSStore = {
     let doc = null;
     if (S.db) { try { const { data, error } = await S.db.from('workspaces').select('doc').eq('id', S.sandbox).maybeSingle(); if (error) throw error; doc = data && data.doc; S.persist = 'supabase'; } catch (e) { console.warn('workspace load (Supabase) failed, using browser storage', e); S.persist = 'local'; } }
     if (!doc) { try { doc = JSON.parse(localStorage.getItem(this.key + ':' + S.sandbox) || 'null'); } catch (e) { doc = null; } }
-    if (!doc || doc.version !== 2) { doc = RG.ops.seed(); await this.save(doc); }
+    if (!doc || doc.version !== 3) { doc = RG.ops.seed(); await this.save(doc); }
     return doc;
   },
   async save(doc) {
@@ -69,7 +69,9 @@ function render() {
     ({ overview: renderHistOverview, diagnose: renderHistDiagnose, hcampaigns: renderHistCampaigns, data: renderHistData }[cur])(M);
   }
   document.querySelectorAll('.tab').forEach(s => s.classList.remove('on')); $('#view').classList.add('on');
+  wrapTables($('#view'));
 }
+function wrapTables(root) { root.querySelectorAll('table').forEach(t => { if (!t.parentElement.classList.contains('tscroll')) { const d = document.createElement('div'); d.className = 'tscroll'; t.parentElement.insertBefore(d, t); d.appendChild(t); } }); }
 function chart(id, cfg) { if (S.charts[id]) S.charts[id].destroy(); const el = document.getElementById(id); if (!el || !window.Chart) return; S.charts[id] = new Chart(el, cfg); }
 if (window.Chart) { Chart.defaults.font.family = 'Poppins, system-ui, sans-serif'; Chart.defaults.color = '#4a4a4a'; Chart.defaults.animation = false; }
 const CAP_KEYS = ['budget_limit', 'beds_per_night', 'bed_use', 'stay_two_nights', 'stay_fri_only', 'stay_sat_only', 'outstation_share', 'venue_capacity', 'peak_day_share'];
@@ -86,6 +88,7 @@ function explain(key) {
       'SIMULATED 2027 campaign data + plan model', `1 Nov – ${M.asOf}`, ['Campaign forecast = plan registrations × (1 + (performance index − 1) × signal weight) × show-up. Signal weight = share of the campaign already run ÷ 30% (0.25–1), so early noise is shrunk toward plan.', 'Show-up per campaign = 2025 registered→attended for the matching channel (D).', `Overlap ${pc(A.overlap)} of new-initiative attendees (A).`, 'No attendance exists before 26 Mar 2027; this is an estimate.']],
     unique: ['Unique registrations to date', `gross ${fmt(M.totals.registrations_gross)} − duplicates ${fmt(M.totals.duplicate_registrations)} = <b>${fmt(M.totals.unique_registrations)}</b>; pace = gross ÷ expected by now (${fmt(M.totals.expected_gross_by_now)}) = ${pc(M.totals.pace_vs_plan)}`, 'SIMULATED weekly campaign records', `1 Nov – ${M.asOf}`, ['Duplicate = a registration by someone already registered through another campaign.', 'Expected by now = Σ plan registrations × each campaign’s planned schedule share at this date.']],
     budget: ['Marketing budget', `spent ${inr(M.budget.spent)} of ${inr(M.budget.limit)} limit; planned festival cash ${inr(M.budget.festival_cash_planned)}; contingency ${inr(M.budget.contingency)}`, 'SIMULATED spend + plan budget lines', `1 Nov – ${M.asOf}`, ['Only festival cash counts against the ₹3L limit. Sponsor cash and mall barter are tracked separately and never counted as secured unless signed.']],
+    funding: ['City Tour funding', `festival cash ${inr(M.funding.festival_cash)} (counted in the ₹3L) + sponsor cash ${inr(M.funding.sponsor_cash_assumed)} + mall barter ${inr(M.funding.mall_barter_assumed)} assumed by the plan for ${M.funding.cities_assumed} cities`, 'Plan assumptions + SIMULATED sponsor status', `as of ${M.asOf}`, [`Signed in the simulation: ${inr(M.funding.sponsor_cash_signed)} sponsor cash and ${inr(M.funding.mall_barter_signed)} barter (${M.funding.cities_signed.join(', ') || 'none'}).`, `Not signed: ${M.funding.not_signed.join('; ') || 'none'}.`, 'Only signed funding counts as secured. If no sponsor signs, the plan falls back to campus rounds on the same ₹60k (base forecast 2,922).']],
     beds: ['Busiest-night beds', `outstation guests ${fmt(M.forecast.outstation)} × bed use ${A.bed_use} × busiest-night share ${pc(P.capacity.peak_share)} vs ${fmt(A.beds_per_night)} beds`, 'Plan model + forecast', 'Fri 26 & Sat 27 Mar 2027', [`Stay mix (A): ${pc(A.stay_two_nights)} Fri+Sat, ${pc(A.stay_fri_only)} Fri only, ${pc(A.stay_sat_only)} Sat only.`, 'Every two-night guest occupies the busiest night, so beds × nights ÷ 2 overstates capacity.']],
     h_visitors: ['Verified external attendees', `distinct external person_id with ≥1 check-in where result = admitted AND verification = verified, occurred_at ≤ end of ${H && H.asOf} IST = <b>${fmt(H && H.tot.visitors)}</b>`, 'Check-ins + People (original dataset)', `to ${H && H.asOf}`, ['Repeat admissions and both fest days count once per person.', 'Internal, staff and test identities excluded.', 'Walk-ins without a registration are included; check-ins with no campaign are reported as unattributed.']],
     h_spend: ['Net marketing spend', `posted debits ${inr(H && H.tot.debits)} − credits ${inr(H && H.tot.credits)} = <b>${inr(H && H.tot.spend)}</b>`, 'Daily Marketing (ledger net of credits; drafts excluded at source)', `activity_date ≤ ${H && H.asOf}`, ['Repeated activity_id rows counted once.', 'Credits are posted on their own date, which is why the final figure is lower than on 11 Apr.']],
@@ -99,99 +102,112 @@ function explain(key) {
 
 // ---------------- 2027: command center ----------------
 function renderCommand(M) {
-  const F = M.forecast, T = M.totals, P = M.plan, A = S.ws.assumptions;
+  const F = M.forecast, T = M.totals, P = M.plan, A = S.ws.assumptions, H = M.headline, FU = M.funding;
   const onTrack = F.projected_attendees >= 3000;
   const peak = Math.round(Math.min(F.outstation, P.capacity.max_guests_by_peak_night) * A.bed_use * P.capacity.peak_share);
   const alerts = M.list.filter(x => ['STOP', 'CHANGE'].includes(x.decision)).sort((a, b) => (a.decision === 'STOP' ? 0 : 1) - (b.decision === 'STOP' ? 0 : 1));
   const tasks = S.ws.tasks.filter(t => t.status !== 'done' && (t.priority === 'high' || (t.due && t.due < M.asOf))).sort((a, b) => String(a.due).localeCompare(String(b.due)));
-  const drivers = M.list.slice().sort((a, b) => b.forecast_att - a.forecast_att).slice(0, 5);
-  const S3 = RG.plan.scenarios(capOf(A));
   $('#view').innerHTML = `
+  <div class="targets">
+    <div class="tg"><div class="k">Commitment</div><div class="v">3,000</div><div class="s">verified attendees we promise</div></div>
+    <div class="tg"><div class="k">Base plan</div><div class="v">${fmt(H.base_plan)}</div><div class="s">model on saved assumptions (stretch ${fmt(H.stretch)}, downside ${fmt(H.downside)})</div></div>
+    <div class="tg fc"><div class="k">Forecast at ${esc(M.asOf)} ${info('forecast')}</div><div class="v">${fmt(H.forecast_at_date)}</div><div class="s">from <b>simulated</b> campaign data observable on this date</div></div>
+    <div class="tg act"><div class="k">Actual verified attendance</div><div class="v">–</div><div class="s">none yet: the fest is 26–28 Mar 2027</div></div>
+  </div>
   <div class="answer ${onTrack ? 'ok' : 'risk'}"><div><div class="q">Are we on track for 3,000 verified attendees?</div>
-    <div class="a">${onTrack ? 'Yes, on forecast' : 'At risk'}: <b>${fmt(F.projected_attendees)}</b> projected vs <b>3,000</b> committed (${F.gap_to_commit >= 0 ? '+' : ''}${fmt(F.gap_to_commit)}). Stretch ${fmt(F.stretch_target)} is ${fmt(F.stretch_target - F.projected_attendees)} away.</div>
-    <div class="muted">Forecast from simulated campaign data, not actual attendance (the fest is 26–28 Mar 2027). ${info('forecast')}</div></div>
-    </div>
+    <div class="a">${onTrack ? 'Yes, on forecast' : 'At risk'}: forecast <b>${fmt(F.projected_attendees)}</b> vs commitment <b>3,000</b> (${F.gap_to_commit >= 0 ? '+' : ''}${fmt(F.gap_to_commit)}); ${fmt(F.stretch_target - F.projected_attendees)} short of stretch.</div></div></div>
   <div class="row r4">
-    ${tile('Projected attendees', fmt(F.projected_attendees), `${bar(F.projected_attendees, F.stretch_target, onTrack ? 'good' : 'bad')}commit 3,000 · stretch ${fmt(F.stretch_target)} · downside ${fmt(S3.downside.funnel.projected_attendees)}`, 'forecast')}
-    ${tile('Unique registrations', fmt(T.unique_registrations), `${bar(T.registrations_gross, T.expected_gross_by_now, T.pace_vs_plan >= 0.95 ? 'good' : 'warn')}pace <b>${pc(T.pace_vs_plan)}</b> of plan · ${fmt(T.duplicate_registrations)} duplicates removed · ${fmt(T.confirmed)} confirmed`, 'unique')}
-    ${tile('Budget spent', inr(M.budget.spent), `${bar(M.budget.spent, M.budget.limit, 'neutral')}${inr(M.budget.remaining_vs_limit)} left of ${inr(M.budget.limit)} · ₹${fmt(T.cost_per_registration)}/registration · contingency ${inr(M.budget.contingency)}`, 'budget')}
+    ${tile('Unique registrations', fmt(T.unique_registrations), `${bar(T.registrations_gross, T.expected_gross_by_now, T.pace_vs_plan >= 0.95 ? 'good' : 'warn')}pace <b>${pc(T.pace_vs_plan)}</b> of plan · ${fmt(T.duplicate_registrations)} duplicates removed · ${fmt(T.confirmed)} confirmed${T.pending_registrations_window_open ? ` · ${fmt(T.pending_registrations_window_open)} awaiting a closing window` : ''}`, 'unique')}
+    ${tile('Posted spend', inr(M.budget.spent), `${bar(M.budget.spent, M.budget.limit, 'neutral')}${inr(M.budget.obligations)} obligations · ${inr(M.budget.transferable)} transferable · limit ${inr(M.budget.limit)}`, 'budget')}
     ${tile('Busiest-night beds', `${fmt(peak)} / ${fmt(A.beds_per_night)}`, `${bar(peak, A.beds_per_night, peak > A.beds_per_night ? 'bad' : 'good')}${fmt(F.outstation)} outstation guests forecast · bed cap ${F.capacity_cut ? '−' + fmt(-F.capacity_cut) : 'not binding'}`, 'beds')}
+    ${tile('City Tour funding', inr(FU.festival_cash), `festival cash (in the ₹3L) · plan also assumes <b>${inr(FU.sponsor_cash_assumed)}</b> sponsor cash + <b>${inr(FU.mall_barter_assumed)}</b> mall barter · signed in simulation: ${inr(FU.sponsor_cash_signed)} sponsor + ${inr(FU.mall_barter_signed)} barter`, 'funding')}
   </div>
   <div class="row r2">
-    <div class="card"><h3>Decisions needed now <small>computed from the slide-3 thresholds</small></h3>
-      ${alerts.length ? alerts.map(x => `<div class="decision">${chip(x.decision)} <b>${esc(x.name)}</b> <span class="muted">· ${esc(x.owner)}</span><div class="reason">${x.reasons.map(esc).join(' · ')}</div>
-        <div class="reason">Rule: ${esc(x.decision === 'STOP' ? x.thresholds.stop : x.thresholds.change)}</div>
-        <div class="toolbar"><button class="btn sm g" data-open-camp="${x.id}">Open campaign</button><button class="btn sm o" data-ask="Why is ${esc(x.name)} underperforming, and what should we do?">Ask Copilot why</button></div></div>`).join('') : '<div class="muted">No campaign is below a change or stop line.</div>'}</div>
+    <div class="card"><h3>Decisions needed now <small>engine evidence, slide-3 thresholds</small></h3>
+      ${alerts.length ? alerts.map(x => `<div class="decision">${chip(x.decision)} <b>${esc(x.name)}</b> <span class="muted">· ${esc(x.owner)}</span><div class="reason"><b>Triggered:</b> ${esc(x.evidence.triggered_rule)}</div>${x.evidence.context.length ? `<div class="reason">${x.evidence.context.map(esc).join(' · ')}</div>` : ''}
+        <div class="toolbar"><button class="btn sm g" data-open-camp="${x.id}">Open campaign</button><button class="btn sm o" data-ask="${esc(askFor(x))}">Ask Copilot why</button></div></div>`).join('') : '<div class="muted">No campaign is below a change or stop line on this date.</div>'}</div>
     <div class="card"><h3>What the team should do next</h3>
-      ${nextActions(M).map(a => `<div class="next">→ ${a}</div>`).join('')}
+      ${nextActions(M).map(a => `<div class="next">→ ${a}</div>`).join('') || '<div class="muted">Nothing urgent on this date.</div>'}
       <h3 style="margin-top:14px">Overdue and high-priority tasks</h3>
       ${tasks.length ? tasks.map(t => `<div class="next ${t.due && t.due < M.asOf ? 'overdue' : ''}"><b>${esc(t.title)}</b> <span class="muted">· ${esc(t.owner)} · due ${esc(t.due)} · ${statusLabel(t.status)}${t.due && t.due < M.asOf ? ' · OVERDUE' : ''}</span></div>`).join('') : '<div class="muted">None.</div>'}</div>
   </div>
   <div class="row r2">
-    <div class="card"><h3>Forecast build-up <small>committed vs forecast vs actual</small></h3><div class="chart-box"><canvas id="cWaterfall"></canvas></div>
-      <table class="compact"><tbody><tr><td>Committed target</td><td class="n">3,000</td></tr><tr><td>Forecast (simulated tracking)</td><td class="n"><b>${fmt(F.projected_attendees)}</b></td></tr><tr><td>Plan base / stretch / downside</td><td class="n">${fmt(P.funnel.projected_attendees)} / ${fmt(S3.stretch.funnel.projected_attendees)} / ${fmt(S3.downside.funnel.projected_attendees)}</td></tr><tr><td>Actual verified attendees</td><td class="n muted">none yet: fest 26–28 Mar 2027</td></tr><tr><td>2025 benchmark (D)</td><td class="n">2,050 attendees · ₹133.66 each</td></tr></tbody></table></div>
-    <div class="card"><h3>Registrations vs plan pace <small>cumulative gross registrations, weekly</small></h3><div class="chart-box"><canvas id="cPace27"></canvas></div>
+    <div class="card"><h3>Forecast build-up <small>how the ${esc(M.asOf)} forecast is made</small></h3><div class="chart-box"><canvas id="cWaterfall"></canvas></div>
+      <table class="compact"><tbody><tr><td>Commitment</td><td class="n">3,000</td></tr><tr><td>Base plan (saved assumptions)</td><td class="n">${fmt(H.base_plan)}</td></tr><tr><td>Forecast at ${esc(M.asOf)} (simulated tracking)</td><td class="n"><b>${fmt(F.projected_attendees)}</b></td></tr><tr><td>Actual verified attendees</td><td class="n muted">none yet: fest 26–28 Mar 2027</td></tr><tr><td>2025 benchmark (D)</td><td class="n">2,050 attendees · ₹133.66 each</td></tr></tbody></table></div>
+    <div class="card"><h3>Registrations vs plan pace <small>cumulative, counted only once observable</small></h3><div class="chart-box"><canvas id="cPace27"></canvas></div>
       <div class="note">26 Feb gate: ≥ ${fmt(P.pace_gate_26feb)} unique registrations (54% of ${fmt(P.funnel.unique_registrations)}; in 2025, 46% of registrations came in the last 4 weeks (D)).</div></div>
   </div>
-  <div class="card"><h3>Campaigns driving growth <small>forecast attendees, with decision state; click a row for detail</small></h3>${opsTable(M)}</div>`;
-  const wf = [['Core channels + walk-ins', F.core_attendees], ['New initiatives', F.idea_attendees], ['Overlap', F.overlap], ['Bed cap', F.capacity_cut]];
+  <div class="card"><h3>Campaigns driving growth <small>forecast attendees and decision state; click a row for detail</small></h3>${opsTable(M)}</div>`;
+  const wf = [['Core + walk-ins', F.core_attendees], ['New initiatives', F.idea_attendees], ['Overlap', F.overlap], ['Bed cap', F.capacity_cut]];
   let run = 0; const bars = wf.map(([l, v]) => { const s = run; run += v; return [l, Math.min(s, run), Math.max(s, run), v]; });
-  chart('cWaterfall', { type: 'bar', data: { labels: wf.map(x => x[0]).concat('Forecast', 'Commit'), datasets: [{ data: bars.map(b => [b[1], b[2]]).concat([[0, F.projected_attendees], [0, 3000]]), backgroundColor: ['#0D3B66', '#1E5288', '#C8323B', '#C8323B', '#E2602B', '#9AA5B1'] }] },
+  chart('cWaterfall', { type: 'bar', data: { labels: wf.map(x => x[0]).concat('Forecast', 'Base plan', 'Commit'), datasets: [{ data: bars.map(b => [b[1], b[2]]).concat([[0, F.projected_attendees], [0, H.base_plan], [0, 3000]]), backgroundColor: ['#0D3B66', '#1E5288', '#C8323B', '#C8323B', '#E2602B', '#7A8796', '#B8C0CA'] }] },
     options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => { const i = c.dataIndex; return i < 4 ? `${wf[i][1] >= 0 ? '+' : ''}${fmt(wf[i][1])}` : fmt(c.raw[1]); } } } }, scales: { y: { beginAtZero: true, grid: { color: '#eee' } }, x: { grid: { display: false } } } } });
-  const weeks = [...new Set(S.ws.weekly.map(w => w.week))].sort().filter(w => w <= M.asOf);
-  let c = 0; const act = weeks.map(w => (c += S.ws.weekly.filter(r => r.week === w).reduce((a, r) => a + r.registrations, 0)));
-  const plan = weeks.map(w => Math.round(M.list.reduce((a, x) => a + (x.c.status === 'planned' ? 0 : x.plan_regs * (RG.ops.expectedShare(x.c, addDays(w, 6)) || 0)), 0)));
-  chart('cPace27', { type: 'line', data: { labels: weeks.map(w => 'wk of ' + w.slice(5)), datasets: [{ label: 'Actual (simulated)', data: act, borderColor: '#0D3B66', borderWidth: 2.5, pointRadius: 3 }, { label: 'Plan pace', data: plan, borderColor: '#E2602B', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0 }] },
+  const series = RG.ops.series(S.ws, M.asOf);
+  chart('cPace27', { type: 'line', data: { labels: series.map(p => p.date.slice(5)), datasets: [{ label: 'Observed (simulated)', data: series.map(p => p.observed), borderColor: '#0D3B66', borderWidth: 2.5, pointRadius: 3 }, { label: 'Plan pace', data: series.map(p => p.plan), borderColor: '#E2602B', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0 }] },
     options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, grid: { color: '#eee' } }, x: { grid: { display: false } } } } });
 }
+const shortName = n => String(n).replace('City Tour · ', '').replace(' (pilot)', '');
+const askFor = x => `Why is ${x.name} at ${x.decision}, and what should we do?`;
 function nextActions(M) {
-  const out = [];
-  for (const x of M.list) {
-    if (x.decision === 'STOP' && x.initiative === 'tour') out.push(`<b>Cancel ${esc(x.name.replace('City Tour · ', '').replace(' (pilot)', ''))} region</b>; move its ${inr(x.budget_inr)} to the best performer (${x.reasons[0]}).`);
-    else if (x.decision === 'STOP') out.push(`<b>Stop ${esc(x.name)}</b>: ${esc(x.reasons[0])}.`);
-    else if (x.decision === 'CHANGE') out.push(`<b>Change ${esc(x.name)}</b> (${esc(x.owner)}): ${esc(x.reasons[0])}.`);
-    else if (x.decision === 'SCALE' && x.initiative === 'tour') out.push(`<b>${esc(x.name)} cleared the gate</b>: count it toward running the other 9 cities.`);
+  const out = []; const best = M.transfer_targets[0]; const order = { STOP: 0, CHANGE: 1, SCALE: 2 };
+  for (const x of M.list.slice().sort((a, b) => (order[a.decision] ?? 3) - (order[b.decision] ?? 3))) {
+    const bal = x.balance.transferable;
+    if (x.decision === 'STOP' && x.initiative === 'tour') out.push(`<b>Cancel the ${esc(shortName(x.name))} region</b> (${esc(x.evidence.triggered_rule)}). ${bal > 0 ? `Move its unspent ${inr(bal)}${best ? ' to ' + esc(best.name) : ''}.` : `Nothing to move: its ${inr(x.balance.allocation)} allocation is fully spent.`}`);
+    else if (x.decision === 'STOP') out.push(`<b>Stop ${esc(x.name)}</b> (${esc(x.evidence.triggered_rule)}). ${bal > 0 ? `${inr(bal)} is transferable.` : 'No unspent balance.'}`);
+    else if (x.decision === 'CHANGE') out.push(`<b>Change ${esc(x.name)}</b> (${esc(x.owner)}): ${esc(x.evidence.triggered_rule)}.`);
+    else if (x.decision === 'SCALE' && x.initiative === 'tour') out.push(`<b>${esc(shortName(x.name))} cleared the gate</b>: counts toward running the other 9 cities.`);
   }
   const rest = M.list.find(x => x.id === 'T-REST'); if (rest && rest.index != null) out.push(`City Tour: the pilot average index is ${U.r3(rest.index)}, so the 9 later cities are forecast at ${fmt(rest.forecast_att)} attendees vs ${fmt(rest.plan_att)} planned.`);
-  if (M.totals.pace_vs_plan != null && M.totals.pace_vs_plan < 0.9) out.push(`Registrations are at ${pc(M.totals.pace_vs_plan)} of plan pace: move budget to the highest-scoring initiative.`);
-  return out.slice(0, 6);
+  if (M.totals.pace_vs_plan != null && M.totals.pace_vs_plan < 0.9) out.push(`Registrations are at ${pc(M.totals.pace_vs_plan)} of plan pace.`);
+  return out.slice(0, 7);
 }
 function opsTable(M) {
-  return `<div style="overflow-x:auto"><table class="click"><thead><tr><th>Campaign</th><th>Owner</th><th>Decision</th><th class="n">Spend</th><th class="n">Regs</th><th class="n">Confirmed</th><th class="n">₹/reg</th><th class="n">Plan att.</th><th class="n">Forecast att.</th><th class="n">Actual att.</th></tr></thead><tbody>
-  ${M.list.map(x => `<tr data-open-camp="${x.id}"><td><b>${esc(x.name)}</b><div class="muted">${esc(x.kpi_label || '')}</div></td><td>${esc(x.owner)}</td><td>${chip(x.decision)}<div class="reason">${x.reasons.map(esc).join(' · ')}</div></td>
-    <td class="n">${inr(x.spend)}</td><td class="n">${fmt(x.registrations)}</td><td class="n">${fmt(x.confirmed)}</td><td class="n">${x.cpr ? inr(x.cpr) : '–'}</td><td class="n">${fmt(x.plan_att)}</td><td class="n"><b>${fmt(x.forecast_att)}</b></td><td class="n muted">n/a yet</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="tscroll"><table class="click"><thead><tr><th>Campaign</th><th>Owner</th><th>Decision and triggered rule</th><th class="n">Posted spend</th><th class="n">Transferable</th><th class="n">Regs</th><th class="n">Confirmed</th><th class="n">₹/reg</th><th class="n">Plan att.</th><th class="n">Forecast att.</th><th class="n">Actual att.</th></tr></thead><tbody>
+  ${M.list.map(x => `<tr data-open-camp="${x.id}"><td><b>${esc(x.name)}</b><div class="muted">${esc(x.kpi_label || '')}</div></td><td>${esc(x.owner)}</td><td>${chip(x.decision)}<div class="reason">${esc(x.evidence.triggered_rule)}</div></td>
+    <td class="n">${inr(x.spend)}</td><td class="n">${inr(x.balance.transferable)}</td><td class="n">${fmt(x.registrations)}${x.pending_registrations ? `<div class="muted">+${fmt(x.pending_registrations)} pending</div>` : ''}</td><td class="n">${fmt(x.confirmed)}</td><td class="n">${x.cpr ? inr(x.cpr) : '–'}</td><td class="n">${fmt(x.plan_att)}</td><td class="n"><b>${fmt(x.forecast_att)}</b></td><td class="n muted">n/a yet</td></tr>`).join('')}</tbody></table></div>`;
+}
+function evidenceBlock(e) {
+  const obs = Object.entries(e.observed || {}).map(([k, v]) => `${esc(k.replace(/_/g, ' '))}: <b>${esc(typeof v === 'number' && v < 1 && v > 0 && /rate|conversion|pace/.test(k) ? pc(v) : (typeof v === 'number' ? fmt(v) : v))}</b>`).join(' · ');
+  return `<div class="evidence"><div><span class="ev-k">Decision</span> ${chip(e.decision)}</div><div><span class="ev-k">Triggered rule</span> ${esc(e.triggered_rule)}</div><div><span class="ev-k">Rule definition</span> ${esc(e.rule_definition || '–')}</div>${obs ? `<div><span class="ev-k">Observed</span> ${obs}</div>` : ''}${e.context && e.context.length ? `<div><span class="ev-k">Context</span> ${e.context.map(esc).join(' · ')}</div>` : ''}<div><span class="ev-k">Source</span> ${esc(e.source)} · as of end of ${esc(e.as_of)} IST</div></div>`;
 }
 
 // ---------------- 2027: campaigns + detail ----------------
 function renderOpsCampaigns(M) {
   $('#view').innerHTML = `<div class="card"><h3>Campaign intelligence <small>${S.ws.label}</small></h3>
-    <div class="toolbar"><button class="btn o" id="addCamp27">+ New campaign</button><span class="muted">Click a campaign to see its thresholds, weekly data (editable), tasks and experiment. Every edit recalculates the decision, forecast, rankings and the Copilot’s data.</span></div>${opsTable(M)}</div>
-  <div class="card"><h3>Experiment thresholds in force <small>from slide 3; ranges do not overlap; minimum samples stop premature calls</small></h3><table><thead><tr><th>Measure</th><th>SCALE</th><th>CHANGE</th><th>STOP</th><th>Minimum sample before any call</th></tr></thead><tbody>
-    ${Object.entries(RG.THRESHOLDS).map(([k, t]) => `<tr><td><b>${esc(RG.KPI[k].label)}</b></td><td>${esc(t.scale)}</td><td>${esc(t.change)}</td><td>${esc(t.stop)}</td><td>${esc(t.min_sample)}</td></tr>`).join('')}</tbody></table>
-    <div class="note">Below the minimum sample the state is INSUFFICIENT DATA, never STOP. MONITOR = enough data, no rule triggered (or campaign paused).</div></div>`;
+    <div class="toolbar"><button class="btn o" id="addCamp27">+ New campaign</button><span class="muted">Click a campaign for its evidence, thresholds, weekly data (editable), budget balance, tasks and experiment. Every edit recalculates the decision, forecast, rankings and the Copilot’s data.</span></div>${opsTable(M)}
+    <div class="note">${esc(M.observability_rule)}</div></div>
+  <div class="card"><h3>Experiment thresholds in force <small>from slide 3; ranges do not overlap; minimum samples stop premature calls</small></h3><div class="tscroll"><table><thead><tr><th>Measure</th><th>SCALE</th><th>CHANGE</th><th>STOP</th><th>Minimum sample before any call</th></tr></thead><tbody>
+    ${Object.entries(RG.THRESHOLDS).map(([k, t]) => `<tr><td><b>${esc(RG.KPI[k].label)}</b></td><td>${esc(t.scale)}</td><td>${esc(t.change)}</td><td>${esc(t.stop)}</td><td>${esc(t.min_sample)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="note">Below the minimum sample, or while an observation window is still open, the state is INSUFFICIENT DATA, never STOP. MONITOR = enough data, no rule triggered (or campaign paused).</div></div>`;
 }
 const UNIT = { reg_rate: ['Contacts sent', null], gsec: ['Colleges contacted', 'Colleges replied'], per_amb: ['Active ambassadors', null], tour_city: ['Round entries', null], per_reel: ['Reels posted', null], cpr: [null, null] };
 function openCampaign(id) {
-  const M = S.M || RG.ops.compute(S.ws); const x = M.list.find(y => y.id === id); if (!x) return; const c = x.c; const u = UNIT[c.kpi] || [null, null];
+  S.M = RG.ops.compute(S.ws, S.ws.asOf); const M = S.M; const x = M.list.find(y => y.id === id); if (!x) return; const c = x.c; const u = UNIT[c.kpi] || [null, null];
   const tasks = S.ws.tasks.filter(t => t.campaign_id === id);
   const rows = S.ws.weekly.filter(w => w.campaign_id === id).sort((a, b) => a.week.localeCompare(b.week));
   const cols = [['spend_inr', 'Spend ₹'], ['registrations', 'Regs'], ['duplicates', 'Dups'], ['confirmed', 'Confirmed']].concat(u[0] ? [['units', u[0]]] : []).concat(u[1] ? [['units2', u[1]]] : []).concat(c.kpi === 'gsec' ? [['students', 'Students committed']] : []);
-  modal(`<div class="detail"><h3>${esc(c.name)} ${chip(x.decision)}</h3><div class="muted">${esc(c.id)} · owner ${esc(c.owner)} · ${esc(c.start)} → ${esc(c.end)} · status ${esc(c.status)} · <span class="badge sim">SIMULATED DATA</span></div>
+  const inTour = !$('#tour').hidden && S.tourStep != null;
+  modal(`<div class="detail"><div class="modal-top"><h3>${esc(c.name)} ${chip(x.decision)}</h3><button class="btn sm ${inTour ? 'o' : 'g'}" data-close-continue>${inTour ? 'Close and continue →' : 'Close'}</button></div>
+    <div class="muted">${esc(c.id)} · owner ${esc(c.owner)} · ${esc(c.start)} → ${esc(c.end)} · status ${esc(c.status)} · <span class="badge sim">SIMULATED DATA</span></div>
+    ${evidenceBlock(x.evidence)}
     <div class="grid2"><div><p><b>Objective:</b> ${esc(c.objective)}<br><b>Audience:</b> ${esc(c.audience)}<br><b>Risks:</b> ${esc(c.risks || '–')}<br><b>Dependencies:</b> ${esc(c.dependencies || '–')}<br><b>Experiment:</b> ${esc(c.experiment || '–')}</p>
-      <p><b>Why ${esc(x.decision)}:</b> ${x.reasons.map(esc).join(' · ')}</p>
-      <table class="compact"><tbody><tr><td>SCALE</td><td>${esc(x.thresholds.scale)}</td></tr><tr><td>CHANGE</td><td>${esc(x.thresholds.change)}</td></tr><tr><td>STOP</td><td>${esc(x.thresholds.stop)}</td></tr><tr><td>Min. sample</td><td>${esc(x.thresholds.min_sample)}</td></tr></tbody></table></div>
-    <div><table class="compact"><tbody><tr><td>Budget (festival cash)</td><td class="n">${inr(x.budget_inr)}</td></tr><tr><td>Spend to date</td><td class="n">${inr(x.spend)}</td></tr><tr><td>Registrations / unique</td><td class="n">${fmt(x.registrations)} / ${fmt(x.unique_registrations)}</td></tr><tr><td>Confirmed (${pc(x.confirm_rate)})</td><td class="n">${fmt(x.confirmed)}</td></tr>
+      <div class="tscroll"><table class="compact"><tbody><tr><td>SCALE</td><td>${esc(x.thresholds.scale)}</td></tr><tr><td>CHANGE</td><td>${esc(x.thresholds.change)}</td></tr><tr><td>STOP</td><td>${esc(x.thresholds.stop)}</td></tr><tr><td>Min. sample</td><td>${esc(x.thresholds.min_sample)}</td></tr></tbody></table></div></div>
+    <div><div class="tscroll"><table class="compact"><tbody><tr><td>Allocation (festival cash)</td><td class="n">${inr(x.balance.allocation)}</td></tr><tr><td>− Posted spend to ${esc(M.asOf)}</td><td class="n">${inr(x.balance.posted_spend)}</td></tr><tr><td>− Outstanding obligations</td><td class="n">${inr(x.balance.obligations)}</td></tr><tr class="tot"><td>= Transferable</td><td class="n">${inr(x.balance.transferable)}</td></tr>
+      <tr><td>Observed registrations / unique</td><td class="n">${fmt(x.registrations)} / ${fmt(x.unique_registrations)}${x.pending_registrations ? ` (+${fmt(x.pending_registrations)} pending)` : ''}</td></tr><tr><td>Confirmed (${pc(x.confirm_rate)})</td><td class="n">${fmt(x.confirmed)}</td></tr>
       <tr><td>Cost per registration</td><td class="n">${x.cpr ? inr(x.cpr) : '–'} (plan ${x.plan_cpr ? inr(x.plan_cpr) : '–'})</td></tr><tr><td>Plan registrations → attendees</td><td class="n">${fmt(x.plan_regs)} → ${fmt(x.plan_att)} (show-up ${pc(c.show)})</td></tr>
       <tr><td>Forecast attendees</td><td class="n"><b>${fmt(x.forecast_att)}</b></td></tr><tr><td colspan="2" class="muted">${esc(x.forecast_basis)}</td></tr><tr><td>Actual attendees</td><td class="n muted">not available before the fest</td></tr>
-      ${c.sponsor ? `<tr><td>Sponsor</td><td class="n">${esc(c.sponsor.name)}: ${inr(c.sponsor.cash)}, <b>${esc(c.sponsor.status)}</b>${c.sponsor.status !== 'signed' ? ' (not counted as secured)' : ''}</td></tr>` : ''}</tbody></table></div></div>
+      ${c.sponsor ? `<tr><td>Sponsor cash</td><td class="n">${inr(c.sponsor.cash)}: <b>${esc(c.sponsor.status)}</b>${c.sponsor.status !== 'signed' ? ' (not secured)' : ''}</td></tr>` : ''}${c.barter ? `<tr><td>Mall barter</td><td class="n">${inr(c.barter.value)}: <b>${esc(c.barter.status)}</b>${c.barter.status !== 'signed' ? ' (not secured)' : ''}</td></tr>` : ''}</tbody></table></div></div></div>
     <h4>Edit campaign</h4><form id="campEdit" class="inline"><label>Owner <input class="cell" name="owner" value="${esc(c.owner)}"></label><label>Status <select class="cell" name="status">${['active', 'paused', 'stopped', 'planned'].map(s => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
-      <label>Budget ₹ <input class="cell num" type="number" name="budget_inr" value="${c.budget_inr}"></label><label>Plan regs <input class="cell num" type="number" name="plan_regs" value="${c.plan_regs}"></label><button class="btn sm o">Save campaign</button></form>
-    <h4>Weekly performance <small>edit and save to update every metric</small></h4><div style="overflow-x:auto"><table class="compact" id="wkTable"><thead><tr><th>Week of</th>${cols.map(([, l]) => `<th class="n">${l}</th>`).join('')}<th></th></tr></thead><tbody>
-      ${rows.map(r => `<tr data-wid="${esc(r.id)}"><td>${esc(r.week)}</td>${cols.map(([f]) => `<td><input class="cell num" type="number" data-f="${f}" value="${r[f] ?? 0}"></td>`).join('')}<td><button class="btn sm" data-save-week>Save</button></td></tr>`).join('') || `<tr><td colspan="${cols.length + 2}" class="muted">No data yet.</td></tr>`}</tbody></table></div>
+      <label>Allocation ₹ <input class="cell num" type="number" name="budget_inr" value="${c.budget_inr}"></label><label>Obligations ₹ <input class="cell num" type="number" name="obligations_inr" value="${c.obligations_inr || 0}"></label><label>Plan regs <input class="cell num" type="number" name="plan_regs" value="${c.plan_regs}"></label><button class="btn sm o">Save campaign</button></form>
+    <h4>Weekly performance <small>simulated records; a row counts only once observable (dates shown)</small></h4><div class="tscroll"><table class="compact" id="wkTable"><thead><tr><th>Week of</th><th>Observable</th>${cols.map(([, l]) => `<th class="n">${l}</th>`).join('')}<th></th></tr></thead><tbody>
+      ${rows.map(r => { const o = RG.ops.observability(r, c); const st = o.activity_on > M.asOf ? `<span class="pill fut">after ${esc(M.asOf)}</span>` : o.result_on > M.asOf ? `<span class="pill pend">results ${esc(o.result_on)}</span>` : `<span class="pill ok">yes</span>`;
+        return `<tr data-wid="${esc(r.id)}"><td>${esc(r.week)}</td><td>${st}<div class="muted">activity ${esc(o.activity_on)}, results ${esc(o.result_on)}</div></td>${cols.map(([f]) => `<td><input class="cell num" type="number" data-f="${f}" value="${r[f] ?? 0}"></td>`).join('')}<td><button class="btn sm" data-save-week>Save</button></td></tr>`; }).join('') || `<tr><td colspan="${cols.length + 3}" class="muted">No data yet.</td></tr>`}</tbody></table></div>
     <div class="toolbar"><input type="date" class="cell" id="newWeek" style="width:160px" value="${weekStart(S.ws.asOf)}"><button class="btn sm g" id="addWeek" data-cid="${esc(id)}">Add week</button></div>
     <h4>Related tasks</h4>${tasks.length ? tasks.map(t => `<div class="next"><b>${esc(t.title)}</b> <span class="muted">· ${esc(t.owner)} · due ${esc(t.due)} · ${statusLabel(t.status)}</span></div>`).join('') : '<div class="muted">No tasks linked.</div>'}
-    <div class="toolbar"><button class="btn sm o" data-new-task-for="${esc(id)}">+ Task for this campaign</button><button class="btn sm g" data-ask="Why is ${esc(c.name)} at ${esc(x.decision)}? Compare with the previous week.">Ask Copilot</button><button class="btn g" data-close>Close</button></div></div>`);
-  $('#campEdit').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); Object.assign(c, { owner: f.owner, status: f.status, budget_inr: Number(f.budget_inr) || 0, plan_regs: Number(f.plan_regs) || 0 }); await commit('campaign updated', `${c.name}: ${f.status}, ${f.owner}, budget ₹${f.budget_inr}, plan ${f.plan_regs}`); openCampaign(id); toast('Campaign saved; analytics recalculated'); };
+    <div class="toolbar"><button class="btn sm o" data-new-task-for="${esc(id)}">+ Task for this campaign</button><button class="btn sm g" data-ask="${esc(askFor(x))}">Ask Copilot</button><button class="btn ${inTour ? 'o' : 'g'}" data-close-continue>${inTour ? 'Close and continue →' : 'Close'}</button></div></div>`);
+  $('#campEdit').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); const alloc = Number(f.budget_inr) || 0, ob = Math.max(0, Number(f.obligations_inr) || 0);
+    if (alloc < x.balance.posted_spend + ob) { toast(`Allocation cannot be below posted spend + obligations (${inr(x.balance.posted_spend + ob)}).`); return; }
+    Object.assign(c, { owner: f.owner, status: f.status, budget_inr: alloc, obligations_inr: ob, plan_regs: Number(f.plan_regs) || 0 }); await commit('campaign updated', `${c.name}: ${f.status}, ${f.owner}, allocation ₹${alloc}, obligations ₹${ob}, plan ${f.plan_regs}`); openCampaign(id); toast('Campaign saved; analytics recalculated'); };
 }
 
 // ---------------- 2027: simulator ----------------
@@ -206,7 +222,7 @@ function renderSimulator() {
   const drivers = changed.map(k => { const one = RG.plan.model({ ...S.ws.assumptions, [k]: S.sim[k] }); return [k, one.funnel.projected_attendees - before.funnel.projected_attendees, one.budget.festival_cash - before.budget.festival_cash]; }).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   const sc = RG.plan.scenarios(capOf(S.sim));
   const row = (l, f, money) => { const a = f(before), b = f(after), d = b - a; return `<tr><td>${l}</td><td class="n">${money ? inr(a) : fmt(a)}</td><td class="n"><b>${money ? inr(b) : fmt(b)}</b></td><td class="n ${d > 0 ? 'good' : d < 0 ? 'bad' : ''}">${d ? (d > 0 ? '+' : '') + (money ? inr(d) : fmt(d)) : '–'}</td></tr>`; };
-  const opts = S.M.list.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+  const fromOpts = S.M.list.map(x => `<option value="${x.id}">${esc(x.name)}: ${inr(x.balance.transferable)} transferable</option>`).join(''); const toOpts = S.M.list.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
   $('#view').innerHTML = `<div class="row r2e"><div class="card"><h3>Assumptions <small>edit any input; results follow the documented model in engine.js</small></h3>
     <div class="toolbar">${['downside', 'base', 'stretch'].map(k => `<button class="btn sm ${k === 'base' ? 'o' : 'g'}" data-preset="${k}">Load ${k}</button>`).join('')}<button class="btn sm g" data-preset="saved">Back to saved plan</button></div>
     ${SIM_GROUPS.map(([g, ks]) => `<fieldset><legend>${g}</legend>${ks.map(k => `<label class="as"><span>${esc(RG.ASSUMPTION_META[k][0])}<small>${esc(RG.ASSUMPTION_META[k][1])}</small></span><input class="cell num ${S.sim[k] !== S.ws.assumptions[k] ? 'chg' : ''}" type="number" step="any" data-as="${k}" value="${S.sim[k]}"></label>`).join('')}</fieldset>`).join('')}</div>
@@ -220,7 +236,7 @@ function renderSimulator() {
     <div class="card"><h3>Downside / base / stretch <small>with this scenario’s capacity settings</small></h3><table><thead><tr><th></th>${['downside', 'base', 'stretch'].map(k => `<th class="n">${k}</th>`).join('')}</tr></thead><tbody>
       ${[['Unique registrations', m => m.funnel.unique_registrations], ['Projected attendees', m => m.funnel.projected_attendees], ['Bed cap', m => (m.funnel.capacity_cut ? -m.funnel.capacity_cut : 0)], ['Festival cash', m => inr(m.budget.festival_cash)], ['City Tour cities with sponsor', m => m.ideas.tour.full_cities]].map(([l, f]) => `<tr><td>${l}</td>${['downside', 'base', 'stretch'].map(k => `<td class="n">${typeof f(sc[k]) === 'string' ? f(sc[k]) : fmt(f(sc[k]))}</td>`).join('')}</tr>`).join('')}</tbody></table>
       <div class="note">Downside: sponsors fail (campus fallback rounds), weaker conversion and a 75% core carry-over. Stretch is capped by the busiest night, not by beds × nights.</div></div>
-    <div class="card"><h3>Evaluate a budget reallocation <small>before applying it</small></h3><form id="realloc" class="inline"><label>From <select class="cell" name="from">${opts}</select></label><label>To <select class="cell" name="to">${opts}</select></label><label>Amount ₹ <input class="cell num" type="number" name="amount" value="10000"></label><button class="btn sm o">Evaluate</button></form><div id="reallocOut"></div></div></div></div>`;
+    <div class="card"><h3>Evaluate a budget reallocation <small>before applying it</small></h3><div class="note">Transferable = allocation − posted spend to ${esc(S.ws.asOf)} − outstanding obligations. The preview re-runs the same engine on a copy; Apply re-checks the saved state first.</div><form id="realloc" class="inline"><label>From <select class="cell" name="from">${fromOpts}</select></label><label>To <select class="cell" name="to">${toOpts}</select></label><label>Amount ₹ <input class="cell num" type="number" name="amount" value="10000"></label><button class="btn sm o">Preview</button></form><div id="reallocOut"></div></div></div></div>`;
   const f = $('#realloc'); f.from.value = 'K2'; f.to.value = 'W1';
 }
 
@@ -275,8 +291,8 @@ function renderPlan(M) {
     <div class="note">Confidence: share of the estimate backed by 2025 data (0.8 = channel exists in 2025 with the same mechanic; 0.25 = new and sponsor-dependent). Effort: 1 = days of one owner’s time, 5 = a 12-city tour. Attribution in 2025 is a recorded source, not proof of causal lift, so these are ranked bets, not guaranteed increments.</div></div></div>
   <div class="row r2"><div class="card"><h3>Budget reconciliation <small>only festival cash counts against ${inr(A.budget_limit)}</small></h3><table><tbody>${P.budget.lines.map(l => `<tr><td>${esc(l.line)} <span class="muted">${l.type}</span></td><td class="n">${inr(l.inr)}</td></tr>`).join('')}
     <tr class="tot"><td>Festival cash planned</td><td class="n">${inr(P.budget.festival_cash)}</td></tr><tr><td>Contingency to limit</td><td class="n">${inr(P.budget.contingency)}</td></tr><tr><td>Spent to date (simulated)</td><td class="n">${inr(M.budget.spent)}</td></tr><tr><td>Committed, not yet spent</td><td class="n">${inr(M.budget.committed_not_spent)}</td></tr>
-    <tr><td colspan="2"><b>Outside the ₹3L (not secured unless signed)</b></td></tr><tr><td>City Tour gross cost</td><td class="n">${inr(P.budget.third_party.city_tour_gross)}</td></tr><tr><td>· sponsor cash needed</td><td class="n">${inr(P.budget.third_party.sponsor_cash_needed)}</td></tr><tr><td>· mall barter needed</td><td class="n">${inr(P.budget.third_party.mall_barter_needed)}</td></tr><tr><td>Reel sponsor income expected</td><td class="n">${inr(P.budget.third_party.reel_sponsor_income_expected)}</td></tr><tr><td>Free passes (in kind)</td><td class="n">${fmt(P.budget.in_kind_free_passes)}</td></tr>
-    <tr><td>Sponsors signed so far (simulated)</td><td class="n">${M.budget.sponsor.filter(s => s.counted_as_secured).length} of ${M.budget.sponsor.length} pilot cities</td></tr></tbody></table>
+    <tr><td colspan="2"><b>City Tour funding: assumed by the plan vs signed in the simulation</b></td></tr><tr><td>Festival cash (inside the ₹3L)</td><td class="n">${inr(M.funding.festival_cash)}</td></tr><tr><td>Sponsor cash: assumed (${M.funding.cities_assumed} cities × ₹20k) / signed</td><td class="n">${inr(M.funding.sponsor_cash_assumed)} / <b>${inr(M.funding.sponsor_cash_signed)}</b></td></tr><tr><td>Mall barter: assumed (${M.funding.cities_assumed} cities × ₹15k) / signed</td><td class="n">${inr(M.funding.mall_barter_assumed)} / <b>${inr(M.funding.mall_barter_signed)}</b></td></tr><tr><td>Signed cities</td><td class="n">${esc(M.funding.cities_signed.join(', ') || 'none')}</td></tr><tr><td>Not signed</td><td class="n">${esc(M.funding.not_signed.join('; ') || 'none')}</td></tr><tr><td>Reel sponsor income expected (not secured)</td><td class="n">${inr(P.budget.third_party.reel_sponsor_income_expected)}</td></tr><tr><td>Free passes (in kind)</td><td class="n">${fmt(P.budget.in_kind_free_passes)}</td></tr>
+
     <div class="note">Fallback if City Tour sponsors fail: all 12 cities run as campus rounds on the same ₹60k festival cash (${fmt(A.tour_fallback_entries)} entries each). City Tour attendees fall from ${fmt(P.ideas.tour.att)} to ${fmt(RG.plan.model({ ...A, tour_sponsor_secured: 0 }).ideas.tour.att)}; total ${fmt(RG.plan.model({ ...A, tour_sponsor_secured: 0 }).funnel.projected_attendees)}.</div></div>
   <div class="card"><h3>Capacity, night by night</h3><table><tbody><tr><td>Outstation guests (GSec + Tour + Ambassadors, after overlap × ${pc(A.outstation_share)})</td><td class="n">${fmt(P.capacity.outstation_guests)}</td></tr>
     <tr><td>Fri 26 Mar night</td><td class="n">${fmt(P.capacity.night_fri)} / ${fmt(A.beds_per_night)}</td></tr><tr><td>Sat 27 Mar night (busiest)</td><td class="n">${fmt(P.capacity.night_sat)} / ${fmt(A.beds_per_night)}</td></tr><tr><td>Max guests the busiest night allows</td><td class="n">${fmt(P.capacity.max_guests_by_peak_night)}</td></tr>
@@ -338,7 +354,7 @@ function renderHistData(M) {
 }
 
 // ---------------- modal, events ----------------
-function modal(html) { $('#modalCard').innerHTML = html; $('#modal').hidden = false; }
+function modal(html) { $('#modalCard').innerHTML = html; $('#modal').hidden = false; wrapTables($('#modalCard')); }
 function closeModal() { $('#modal').hidden = true; }
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.dataset.close != null) closeModal(); });
 document.addEventListener('change', e => {
@@ -348,8 +364,7 @@ document.addEventListener('change', e => {
   if (el.id === 'asof' && el.value) { if (S.env === 'ops2027') { S.ws.asOf = el.value; WSStore.save(S.ws); } else S.histAsOf = el.value; render(); }
 });
 document.addEventListener('submit', async e => {
-  if (e.target.id === 'realloc') { e.preventDefault(); const f = e.target; const r = RG.ops.reallocate(S.ws, f.from.value, f.to.value, Number(f.amount.value) || 0); S.lastRealloc = r;
-    $('#reallocOut').innerHTML = r.error ? `<div class="bad">${esc(r.error)}</div>` : `<table class="compact"><tbody><tr><td>Lost at ${esc(r.from.name)} (₹${fmt(r.from.cost_per_forecast_attendee)}/attendee)</td><td class="n bad">−${fmt(r.attendees_lost)}</td></tr><tr><td>Gained at ${esc(r.to.name)} (₹${fmt(r.to.cost_per_forecast_attendee)}/attendee × 0.7)</td><td class="n good">+${fmt(r.attendees_gained)}</td></tr><tr><td>Forecast</td><td class="n">${fmt(r.forecast_before)} → <b>${fmt(r.forecast_after)}</b></td></tr></tbody></table><div class="note">${r.assumptions.map(esc).join(' ')}${r.caveat ? ' ' + esc(r.caveat) : ''}</div><button class="btn sm o" id="applyRealloc">Apply this reallocation…</button>`; }
+  if (e.target.id === 'realloc') { e.preventDefault(); const f = e.target; showTransferPreview(f.from.value, f.to.value, Number(f.amount.value)); }
 });
 document.addEventListener('click', async e => {
   const a = e.target.closest('a[data-open-camp]'); if (a) { e.preventDefault(); openCampaign(a.dataset.openCamp); return; }
@@ -363,9 +378,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.ask) { closeModal(); openChat(); ask(b.dataset.ask); return; }
   if (b.dataset.preset) { S.sim = b.dataset.preset === 'saved' ? { ...S.ws.assumptions } : { ...S.ws.assumptions, ...pickAssump(RG.PRESETS[b.dataset.preset]) }; renderSimulator(); return; }
   if (b.id === 'saveSim') { if (!confirm('Replace the saved plan assumptions with this scenario? Forecasts, targets and the Copilot will use it.')) return; S.ws.assumptions = { ...S.sim }; await commit('plan assumptions changed', 'scenario saved from simulator'); toast('Plan updated'); return; }
-  if (b.id === 'applyRealloc') { const r = S.lastRealloc; if (!r || !confirm(`Move ${inr(r.amount_inr)} from ${r.from.name} to ${r.to.name}? This changes both budgets and plan registrations.`)) return;
-    const f = S.ws.campaigns.find(c => c.id === r.from.id), t = S.ws.campaigns.find(c => c.id === r.to.id); f.budget_inr -= r.amount_inr; t.budget_inr += r.amount_inr;
-    f.plan_regs = Math.max(0, Math.round(f.plan_regs - r.attendees_lost / f.show)); t.plan_regs = Math.round(t.plan_regs + r.attendees_gained / t.show); await commit('budget reallocated', `${inr(r.amount_inr)} ${r.from.name} → ${r.to.name}`); toast('Reallocation applied'); return; }
+  if (b.id === 'applyRealloc') { const p = S.lastTransfer; if (!p || !p.ok) return; if (!confirm(`Move ${inr(p.amount_inr)} from ${p.from.name} to ${p.to.name}? Forecast ${fmt(p.forecast_before)} → ${fmt(p.forecast_after)}.`)) return; b.disabled = true; const r = await applyTransferSaved(p.from.id, p.to.id, p.amount_inr); toast(r.ok ? `Transfer applied. Forecast now ${fmt(r.forecast)} (preview ${fmt(p.forecast_after)}).` : 'Not applied: ' + r.reason); return; }
   if (b.id === 'addTask') return taskForm();
   if (b.dataset.newTaskFor) { const c = S.ws.campaigns.find(x => x.id === b.dataset.newTaskFor); return taskForm({ campaign_id: c.id, owner: c.owner, priority: 'high' }); }
   if (b.id === 'resetDemo') { if (!confirm('Reset your 2027 demo workspace to the original simulated scenario? Your tasks and edits in this sandbox are removed. The 2025 historical data is never touched.')) return; S.ws = RG.ops.seed(); S.sim = null; await commit('demo reset', 'workspace restored'); toast('Demo workspace reset'); return; }
@@ -382,81 +395,131 @@ document.addEventListener('click', async e => {
   if (b.id === 'startReview' || b.id === 'startReview2') return tour(0);
   if (b.dataset.tour != null) return tour(Number(b.dataset.tour));
   if (b.dataset.confirm) return confirmProposal(b.dataset.confirm, b);
-  if (b.dataset.dismiss) { const card2 = b.closest('.action'); if (card2) card2.innerHTML = '<span class="muted">Dismissed. Nothing was changed.</span>'; return; }
+  if (b.dataset.dismiss) return dismissProposal(b.dataset.dismiss, b);
+  if (b.dataset.retry) { b.disabled = true; return ask(b.dataset.retry); }
 });
 
-// ---------------- guided review ----------------
-const TOUR = [
-  ['Historical data', 'CampusFest 2025 from the original dataset: 2,050 verified attendees, ₹2,74,000 net spend. The Data tab re-checks five benchmark dates live.', () => { S.env = 'hist2025'; S.tab.hist2025 = 'data'; render(); }],
-  ['Growth dashboard', 'Rangmela ’27 command center: are we on track for 3,000, where is the forecast coming from, what needs a decision now?', () => { S.env = 'ops2027'; S.tab.ops2027 = 'command'; render(); }],
-  ['Campaign diagnosis', 'The decision column is computed from slide-3 thresholds. Open the campaign that is below its stop line.', () => { S.env = 'ops2027'; S.tab.ops2027 = 'campaigns'; render(); const x = S.M.list.find(y => y.decision === 'STOP'); if (x) openCampaign(x.id); }],
-  ['AI Copilot', 'Ask why it is underperforming. The Copilot calls the same engine through tools and shows its numbers.', () => { closeModal(); const x = S.M.list.find(y => y.decision === 'STOP') || S.M.list[0]; openChat(); ask(`Why is ${x.name} underperforming, and what should we do?`); }],
-  ['Task creation', 'Ask the Copilot to create a task for the owner, review the card, then Confirm. It appears in Tasks and survives a refresh.', () => { openChat(); ask('Create a task for the owner to act on that, due in 3 days.'); }],
-  ['Updated analytics', 'Edit the campaign’s weekly numbers (e.g. raise entries) and Save: the decision, forecast and the Copilot’s next answer all change.', () => { closeChat(); S.env = 'ops2027'; S.tab.ops2027 = 'campaigns'; render(); const x = S.M.list.find(y => y.decision === 'STOP') || S.M.list[0]; openCampaign(x.id); }],
-];
-function tour(i) {
-  const [title, text, go] = TOUR[i]; go();
-  $('#tour').hidden = false;
-  $('#tour').innerHTML = `<div class="tour-head"><b>Review ${i + 1}/${TOUR.length}: ${title}</b><button data-close-tour aria-label="Close">×</button></div><div>${text}</div><div class="toolbar">${i ? `<button class="btn sm g" data-tour="${i - 1}">Back</button>` : ''}${i < TOUR.length - 1 ? `<button class="btn sm o" data-tour="${i + 1}">Next: ${TOUR[i + 1][0]}</button>` : '<button class="btn sm o" data-close-tour>Finish</button>'}</div>`;
+// ---------------- budget transfers (engine-validated) ----------------
+function showTransferPreview(fromId, toId, amount) {
+  const p = RG.ops.previewTransfer(S.ws, fromId, toId, amount, S.ws.asOf); S.lastTransfer = p;
+  $('#reallocOut').innerHTML = !p.ok ? `<div class="reject"><b>Not allowed:</b> ${esc(p.reason)}</div>`
+    : `<div class="tscroll"><table class="compact"><thead><tr><th></th><th class="n">Before</th><th class="n">After</th></tr></thead><tbody><tr><td>${esc(p.from.name)} allocation</td><td class="n">${inr(p.from.budget_before)}</td><td class="n">${inr(p.from.budget_after)}</td></tr><tr><td>${esc(p.to.name)} allocation</td><td class="n">${inr(p.to.budget_before)}</td><td class="n">${inr(p.to.budget_after)}</td></tr><tr><td>Total allocated cash</td><td class="n">${inr(p.allocated_before)}</td><td class="n">${inr(p.allocated_after)}</td></tr><tr><td>${esc(p.from.name)} forecast attendees</td><td class="n">${fmt(p.from.forecast_attendees_before)}</td><td class="n">${fmt(p.from.forecast_attendees_after)}</td></tr><tr><td>${esc(p.to.name)} forecast attendees</td><td class="n">${fmt(p.to.forecast_attendees_before)}</td><td class="n">${fmt(p.to.forecast_attendees_after)}</td></tr><tr class="tot"><td>Forecast at ${esc(p.as_of)}</td><td class="n">${fmt(p.forecast_before)}</td><td class="n">${fmt(p.forecast_after)}</td></tr></tbody></table></div><div class="note">${esc(p.method)}</div><button class="btn sm o" id="applyRealloc">Apply this transfer…</button>`;
 }
-document.addEventListener('click', e => { if (e.target.closest('[data-close-tour]')) $('#tour').hidden = true; });
+/** Re-reads the saved workspace, re-validates, applies with the same engine function and saves. */
+async function applyTransferSaved(fromId, toId, amount) {
+  const saved = await WSStore.load(); const v = RG.ops.validateTransfer(saved, fromId, toId, amount, saved.asOf);
+  if (!v.ok) { S.ws = saved; render(); return { ok: false, reason: v.reason }; }
+  S.ws = RG.ops.applyTransfer(saved, fromId, toId, v.amount); S.sim = null;
+  await commit('budget transferred', `${inr(v.amount)} ${fromId} → ${toId}`);
+  return { ok: true, forecast: RG.ops.compute(S.ws, S.ws.asOf).forecast.projected_attendees };
+}
+
+// ---------------- guided review ----------------
+const stopCampaign = () => { const M = RG.ops.compute(S.ws, S.ws.asOf); return M.list.find(y => y.decision === 'STOP') || M.list.find(y => y.decision === 'CHANGE') || M.list[0]; };
+const TOUR = [
+  ['Historical data', 'CampusFest 2025 from the original dataset: 2,050 verified attendees, ₹2,74,000 net spend. This tab re-checks five benchmark dates live.', () => { closeModal(); S.env = 'hist2025'; S.tab.hist2025 = 'data'; render(); }],
+  ['Growth dashboard', 'Rangmela ’27 command center: commitment, base plan, forecast on the selected date and actual attendance are shown separately; decisions come with the triggered rule.', () => { closeModal(); S.env = 'ops2027'; S.tab.ops2027 = 'command'; render(); }],
+  ['Campaign diagnosis', 'The campaign below its stop line is open, with the engine’s evidence: decision, observed value, triggered rule, source and date. Use “Close and continue” when done.', () => { closeChat(); S.env = 'ops2027'; S.tab.ops2027 = 'campaigns'; render(); openCampaign(stopCampaign().id); }],
+  ['AI Copilot', 'The Copilot is asked why. It calls the same engine through tools; the evidence card under its answer comes straight from the engine.', () => { closeModal(); S.tourAsk = ask(askFor(stopCampaign())); }],
+  ['Task creation', 'The Copilot drafts a task for the owner. Review the card, then Confirm (creates one task) or Dismiss (creates nothing).', () => { closeModal(); const x = stopCampaign(); S.tourDraftFrom = (S.ws.proposals ? Object.keys(S.ws.proposals).length : 0); S.tourAsk = ask(`Create a task for ${x.owner}, the owner of ${x.name}, to act on its ${x.decision} decision, due ${addDays(S.ws.asOf, 3)}.`); }],
+  ['Updated analytics', 'Edit the campaign’s weekly numbers (for example raise entries to 240 and registrations to 70) and Save: the decision, forecast and the Copilot’s next answer all change.', () => { closeChat(); S.env = 'ops2027'; S.tab.ops2027 = 'campaigns'; render(); openCampaign(stopCampaign().id); }],
+];
+function tour(i) { S.tourStep = i; S.tourFailed = false; $('#tour').hidden = false; TOUR[i][2](); renderTour(); }
+function tourDraft() { const ids = Object.entries(S.ws.proposals || {}).filter(([, p]) => p.kind === 'task' && p.tour_step === 4).map(([id]) => id); return ids.length ? S.ws.proposals[ids[ids.length - 1]] : null; }
+function tourBlock() {
+  const i = S.tourStep; if (i == null) return null;
+  if ((i === 3 || i === 4) && S.pending > 0) return 'Waiting for the Copilot… Next unlocks when the answer arrives.';
+  if ((i === 3 || i === 4) && S.tourFailed) return 'The Copilot request failed. Retry, or use the rule-based draft.';
+  if (i === 4) { const d = tourDraft(); if (!d) return 'No task draft yet. Retry, or draft from the rule.'; if (!d.status || d.status === 'pending') return 'Review the draft card in the Copilot panel, then Confirm or Dismiss.'; }
+  return null;
+}
+function renderTour() {
+  const i = S.tourStep; if (i == null || $('#tour').hidden) return; const [title, text] = TOUR[i]; const block = tourBlock();
+  const d = i === 4 ? tourDraft() : null;
+  const extra = (i === 3 || i === 4) && S.tourFailed ? `<button class="btn sm g" data-tour-retry>Retry</button>` : '';
+  const fallback = i === 4 && !S.pending && (!d) ? `<button class="btn sm g" data-tour-draft>Draft from the rule (no AI)</button>` : '';
+  const done = d && d.status === 'confirmed' ? '<div class="tour-ok">✓ Task created. Check the Tasks tab; it survives a refresh.</div>' : d && d.status === 'dismissed' ? '<div class="tour-ok">Dismissed: no task was created.</div>' : '';
+  $('#tour').innerHTML = `<div class="tour-head"><b>Review ${i + 1}/${TOUR.length}: ${title}</b><button data-close-tour aria-label="Close">×</button></div><div>${text}</div>${done}${block ? `<div class="tour-wait">${esc(block)}</div>` : ''}
+    <div class="toolbar">${i ? `<button class="btn sm g" data-tour="${i - 1}">Back</button>` : ''}${extra}${fallback}${i < TOUR.length - 1 ? `<button class="btn sm o" data-tour-next ${block ? 'disabled' : ''}>Next: ${TOUR[i + 1][0]}</button>` : '<button class="btn sm o" data-close-tour>Finish</button>'}</div>`;
+}
+function tourNext() { if (S.tourStep == null) return; if (tourBlock()) { renderTour(); return; } if (S.tourStep < TOUR.length - 1) tour(S.tourStep + 1); else { $('#tour').hidden = true; S.tourStep = null; } }
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-close-tour]')) { $('#tour').hidden = true; S.tourStep = null; return; }
+  if (e.target.closest('[data-tour-next]')) { tourNext(); return; }
+  if (e.target.closest('[data-tour-retry]')) { tour(S.tourStep); return; }
+  if (e.target.closest('[data-tour-draft]')) { draftFromRule(stopCampaign().id, 4); return; }
+  if (e.target.closest('[data-close-continue]')) { closeModal(); if (S.tourStep != null && !$('#tour').hidden) tourNext(); return; }
+});
 
 // ---------------- Copilot (Gemini function calling; tools run here on the shared engine) ----------------
-function openChat() { document.body.classList.add('chat-open'); }
+function openChat() { document.body.classList.add('chat-open'); buildChips(); }
 function closeChat() { document.body.classList.remove('chat-open'); }
 $('#openChat').onclick = () => (document.body.classList.contains('chat-open') ? closeChat() : openChat());
 $('#closeChat').onclick = closeChat;
-const SUGGEST = ['Are we on track for 3,000? Show the working.', 'Why is the weakest City Tour city underperforming?', 'Which campaign should get the remaining money, and why?', 'What happens if City Tour sponsor funding fails?', 'What happens if beds drop to 1,000 a night?', 'In 2025, how many verified attendees were there by end of 12 April?', 'Why is final 2025 spend lower than on 11 April?', 'Why did a specific person decide not to attend?'];
-function buildChips() { $('#chips').innerHTML = SUGGEST.map(q => `<button type="button" class="chipq">${esc(q)}</button>`).join(''); $('#chips').onclick = e => { const b = e.target.closest('.chipq'); if (b) ask(b.textContent); };
-  addMsg('bot', 'I answer from the app’s own data by calling the same calculation engine as the dashboard, show the numbers I used, and can draft tasks or campaign changes. Nothing is saved until you press Confirm.'); }
+function suggestions() { const x = stopCampaign(); return [askFor(x), 'Are we on track for 3,000? Show the working.', 'Which campaign should get the remaining money, and why?', 'What happens if City Tour sponsor funding fails?', 'What happens if beds drop to 1,000 a night?', 'How many verified attendees did CampusFest 2025 have by the end of 12 April 2025?', 'Why is final 2025 spend lower than on 11 April?', 'Why did a specific person decide not to attend?']; }
+function buildChips() { $('#chips').innerHTML = suggestions().map(q => `<button type="button" class="chipq">${esc(q)}</button>`).join('');
+  if (!S.greeted) { S.greeted = true; addMsg('bot', 'I answer from the app’s own data by calling the same calculation engine as the dashboard, show the engine’s evidence under each answer, and can draft tasks or budget transfers. Nothing is saved until you press Confirm.'); } }
+$('#chips').addEventListener('click', e => { const b = e.target.closest('.chipq'); if (b) ask(b.textContent); });
 function addMsg(role, html, cls = '') { const d = document.createElement('div'); d.className = 'msg ' + (role === 'user' ? 'user' : 'bot') + ' ' + cls; d.innerHTML = html; $('#chatBody').appendChild(d); $('#chatBody').scrollTop = 1e9; return d; }
 function md(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/^#{1,4}\s*(.+)$/gm, '<b>$1</b>').replace(/^\s*[-*]\s+/gm, '• ').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>'); }
 $('#chatForm').onsubmit = e => { e.preventDefault(); ask($('#chatInput').value); };
 $('#chatInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask($('#chatInput').value); } });
 
-const brief = x => ({ id: x.id, name: x.name, owner: x.owner, status: x.status, decision: x.decision, why: x.reasons, budget_inr: x.budget_inr, spend_inr: x.spend, registrations: x.registrations, duplicates: x.duplicates, confirmed: x.confirmed, cost_per_registration: U.rnd(x.cpr), plan_registrations: x.plan_regs, plan_attendees: x.plan_att, forecast_attendees: x.forecast_att, forecast_basis: x.forecast_basis, kpi: x.kpi_label, thresholds: x.thresholds,
-  last_week: x.last_week && { week: x.last_week.week, spend: x.last_week.spend_inr, registrations: x.last_week.registrations, units: x.last_week.units }, previous_week: x.prev_week && { week: x.prev_week.week, spend: x.prev_week.spend_inr, registrations: x.prev_week.registrations, units: x.prev_week.units },
-  sponsor: x.c.sponsor || null, risks: x.c.risks, dependencies: x.c.dependencies, experiment: x.c.experiment });
+const brief = x => ({ id: x.id, name: x.name, owner: x.owner, status: x.status, decision: x.decision, evidence: x.evidence, budget: x.balance, registrations_observed: x.registrations, registrations_pending_window_open: x.pending_registrations, duplicates: x.duplicates, confirmed: x.confirmed, cost_per_registration: U.rnd(x.cpr), plan_registrations: x.plan_regs, plan_attendees: x.plan_att, forecast_attendees: x.forecast_att, forecast_basis: x.forecast_basis, kpi: x.kpi_label, thresholds: x.thresholds,
+  last_closed_week: x.last_week && { week: x.last_week.week, spend: x.last_week.spend_inr, registrations: x.last_week.registrations, units: x.last_week.units }, previous_closed_week: x.prev_week && { week: x.prev_week.week, spend: x.prev_week.spend_inr, registrations: x.prev_week.registrations, units: x.prev_week.units },
+  sponsor: x.c.sponsor || null, barter: x.c.barter || null, risks: x.c.risks, dependencies: x.c.dependencies, experiment: x.c.experiment });
 const hBrief = (M) => ({ as_of_end_of_day_IST: M.asOf, phase: M.phase, target_in_force: M.target && { version: M.target.version, effective_at: M.target.effective_at, approved_marketing_budget_inr: M.target.budget_inr, attendance_goal_verified_attendees: M.target.visitors_goal, registration_goal_unique_people: M.target.registration_goal, identified_people_goal: M.target.identified_goal }, identified_external_people: M.tot.identified, unique_registered_people: M.tot.registrations, registration_records: M.tot.registration_records, confirmed_registrations: M.tot.confirmed_registrations, confirmed_people: M.tot.confirmed_people,
   status_now: { confirmed: M.tot.confirmed, cancelled: M.tot.cancelled, waitlisted: M.tot.waitlisted, interested: M.tot.interested }, verified_external_attendees: M.tot.visitors, unattributed_attendees: M.tot.unattributed_visitors, campaign_attributed_attendees: M.tot.campaign_visitors, confirmed_registrants_who_attended: M.tot.confirmed_attended,
   rates_use_exactly_do_not_recompute: { confirmed_registrant_showup: { value: U.r3(M.tot.rates.confirmed_showup), formula: `${M.tot.confirmed_attended} confirmed people who attended ÷ ${M.tot.confirmed_people} confirmed people` }, registered_to_attended_incl_walkins: { value: U.r3(M.tot.rates.reg_to_visit), formula: `${M.tot.visitors} attendees ÷ ${M.tot.registrations} registered people` }, registration_to_confirmed: { value: U.r3(div(M.tot.confirmed_registrations, M.tot.registrations)), formula: `${M.tot.confirmed_registrations} confirmed registrations ÷ ${M.tot.registrations} registered people` } }, net_spend_inr: M.tot.spend, posted_debits_inr: M.tot.debits, credits_inr: M.tot.credits, cost_per_verified_attendee: M.cost_per_verified_attendee && Math.round(M.cost_per_verified_attendee * 100) / 100, cost_per_attributed_attendee: M.cost_per_attributed_attendee && Math.round(M.cost_per_attributed_attendee * 100) / 100,
-  target_achievement: U.r3(M.target_achievement), projection_if_before_event: M.proj, anonymous_counts_not_people: { impressions: M.tot.impressions, clicks: M.tot.clicks, sessions: M.tot.sessions, reach_summed: M.tot.reach_reported_sum } });
+  target_achievement: U.r3(M.target_achievement), projection_if_before_event: M.proj, anonymous_counts_not_people: { impressions: M.tot.impressions, clicks: M.tot.clicks, sessions: M.tot.sessions, reach_summed: M.tot.reach_reported_sum },
+  evidence: { claim: 'verified external attendees (cumulative)', value: M.tot.visitors, source: 'CampusFest 2025 original dataset · hist_snapshot', as_of: M.asOf, rule: 'distinct external people with an admitted AND verified check-in by end of day IST' } });
+const newProposal = (kind, a) => { const id = 'P-' + uid(''); S.ws.proposals = S.ws.proposals || {}; S.ws.proposals[id] = { kind, ...a, status: 'pending', tour_step: S.tourStep === 4 ? 4 : null, created_at: new Date().toISOString() }; S.turnProposals.push(id); return id; };
 const TOOLS = {
   get_current_view: () => ({ environment: S.env === 'ops2027' ? 'Rangmela 2027 command center (SIMULATED operations)' : 'CampusFest 2025 historical (original dataset)', as_of: asOf(), simulated_2027_as_of_use_for_task_due_dates: S.ws.asOf, tab: S.tab[S.env], data_version: S.dataVersion }),
   hist_snapshot: ({ as_of } = {}) => { const d = clampHist(as_of); return { source: 'CampusFest 2025 original dataset', ...hBrief(RG.hist.compute(S.hist, d)) }; },
   hist_campaigns: ({ as_of } = {}) => { const M = RG.hist.compute(S.hist, clampHist(as_of)); return { as_of: M.asOf, attribution: 'campaign recorded on the check-in', campaigns: M.list.map(x => ({ id: x.c.id, name: x.c.name, owner: x.c.owner, spend_inr: x.spend, registered_people: x.registrations, confirmed: x.confirmed, verified_attendees: M.phase === 'pre' ? null : x.visitors, cost_per_attendee: U.rnd(x.cpv), cost_per_registration: U.rnd(x.cpr), registered_to_attended: U.r3(x.rates.reg_to_visit), confirmed_to_attended: U.r3(x.rates.confirmed_to_visit), bottleneck: x.bottleneck && x.bottleneck.label, call: x.rec.call, why: x.rec.reasons, last_7_days: x.last7, previous_7_days: x.prev7 })) }; },
   hist_compare_dates: ({ date_a, date_b }) => ({ a: hBrief(RG.hist.compute(S.hist, clampHist(date_a))), b: hBrief(RG.hist.compute(S.hist, clampHist(date_b))) }),
-  hist_daily_attendance: () => { const M = RG.hist.compute(S.hist, '2025-04-20'); let c = 0; return { new_verified_attendees_by_first_day: M.visitorsByFirstDay, cumulative: Object.fromEntries(Object.keys(M.visitorsByFirstDay).sort().map(d => [d, (c += M.visitorsByFirstDay[d])])) }; },
-  ops_overview: () => { const M = RG.ops.compute(S.ws); return { simulated: true, label: S.ws.label, as_of: M.asOf, totals: M.totals, forecast: M.forecast, budget: M.budget, alerts: M.alerts, overdue_tasks: M.overdue_tasks, efficiency_ranking: M.list.filter(x => x.budget_inr > 0 && x.forecast_att > 0).map(x => ({ id: x.id, name: x.name, decision: x.decision, budget_inr: x.budget_inr, forecast_attendees: x.forecast_att, cash_per_forecast_attendee: Math.round(x.budget_inr / x.forecast_att) })).sort((a, b) => a.cash_per_forecast_attendee - b.cash_per_forecast_attendee), plan_base: { unique_registrations: M.plan.funnel.unique_registrations, projected_attendees: M.plan.funnel.projected_attendees, commit: M.plan.commit_target, pace_gate_26feb: M.plan.pace_gate_26feb } }; },
-  ops_campaigns: ({ campaign_id } = {}) => { const M = RG.ops.compute(S.ws); const L = M.list.filter(x => !campaign_id || x.id === campaign_id || x.name.toLowerCase().includes(String(campaign_id).toLowerCase())); return { simulated: true, as_of: M.asOf, campaigns: L.map(brief), valid_ids: M.list.map(x => `${x.id} = ${x.name}`) }; },
-  ops_reallocation: ({ from_id, to_id, amount_inr }) => RG.ops.reallocate(S.ws, from_id, to_id, Number(amount_inr) || 0),
+  hist_daily_attendance: () => { const M = RG.hist.compute(S.hist, '2025-04-20'); let c = 0; return { new_verified_attendees_by_first_day: M.visitorsByFirstDay, cumulative: Object.fromEntries(Object.keys(M.visitorsByFirstDay).sort().map(d => [d, (c += M.visitorsByFirstDay[d])])), source: 'CampusFest 2025 original dataset' }; },
+  ops_overview: () => { const M = RG.ops.compute(S.ws); return { simulated: true, label: S.ws.label, as_of: M.asOf, observability_rule: M.observability_rule, headline: M.headline, totals: M.totals, forecast: M.forecast, budget: M.budget, city_tour_funding: M.funding, alerts: M.alerts, transfer_sources: M.transfer_sources, transfer_targets: M.transfer_targets, overdue_tasks: M.overdue_tasks, plan_base: { unique_registrations: M.plan.funnel.unique_registrations, projected_attendees: M.plan.funnel.projected_attendees, commit: M.plan.commit_target, pace_gate_26feb: M.plan.pace_gate_26feb } }; },
+  ops_campaigns: ({ campaign_id } = {}) => { const M = RG.ops.compute(S.ws); const q = String(campaign_id || '').toLowerCase(); const L = M.list.filter(x => !q || x.id.toLowerCase() === q || x.name.toLowerCase().includes(q)); return { simulated: true, as_of: M.asOf, observability_rule: M.observability_rule, campaigns: (L.length ? L : M.list).map(brief), valid_ids: M.list.map(x => `${x.id} = ${x.name}`) }; },
+  preview_transfer: ({ from_id, to_id, amount_inr }) => RG.ops.previewTransfer(S.ws, from_id, to_id, Number(amount_inr), S.ws.asOf),
   plan_scenarios: ({ overrides } = {}) => { const o = cleanOverrides(overrides); const base = RG.plan.model(S.ws.assumptions), sc = RG.plan.scenarios({ ...capOf(S.ws.assumptions), ...o }); const what = RG.plan.model({ ...S.ws.assumptions, ...o });
     const f = m => ({ unique_registrations: m.funnel.unique_registrations, confirmed: m.funnel.confirmed_registrations, projected_attendees: m.funnel.projected_attendees, capacity_cut: m.funnel.capacity_cut, busiest_night_beds: Math.max(m.capacity.night_fri, m.capacity.night_sat), festival_cash: m.budget.festival_cash, contingency: m.budget.contingency, city_tour: { full_cities: m.ideas.tour.full_cities, fallback_cities: m.ideas.tour.fallback_cities, attendees: m.ideas.tour.att } });
     return { applied_overrides: o, saved_plan: f(base), with_overrides: f(what), change_in_attendees: what.funnel.projected_attendees - base.funnel.projected_attendees, scenarios_with_overrides: { downside: f(sc.downside), base: f(sc.base), stretch: f(sc.stretch) }, assumption_names: Object.keys(RG.ASSUMPTION_META) }; },
-  budget_breakdown: () => { const M = RG.ops.compute(S.ws); return { plan_lines: M.plan.budget.lines, festival_cash: M.plan.budget.festival_cash, limit: M.budget.limit, contingency: M.budget.contingency, spent_to_date_simulated: M.budget.spent, third_party_not_secured: M.plan.budget.third_party, sponsors: M.budget.sponsor, free_passes: M.plan.budget.in_kind_free_passes }; },
+  budget_breakdown: () => { const M = RG.ops.compute(S.ws); return { plan_lines: M.plan.budget.lines, festival_cash: M.plan.budget.festival_cash, limit: M.budget.limit, contingency: M.budget.contingency, posted_spend_simulated: M.budget.spent, obligations: M.budget.obligations, transferable: M.budget.transferable, campaign_balances: M.list.map(x => ({ id: x.id, name: x.name, ...x.balance })), city_tour_funding: M.funding, third_party_not_secured: M.plan.budget.third_party, free_passes: M.plan.budget.in_kind_free_passes }; },
   capacity: ({ overrides } = {}) => { const o = cleanOverrides(overrides); const f = (m) => ({ outstation_guests: m.capacity.outstation_guests, busiest_night_beds_needed: Math.round(m.capacity.outstation_guests * m.assumptions.bed_use * m.capacity.peak_share), beds_per_night: m.capacity.beds_per_night, max_guests_allowed: m.capacity.max_guests_by_peak_night, bed_cap_binding: m.funnel.capacity_cut > 0, attendees_cut_by_beds: m.funnel.capacity_cut, projected_attendees: m.funnel.projected_attendees, busiest_day_visitors: m.capacity.peak_day_visitors, venue_capacity: m.capacity.venue_capacity });
     const A = S.ws.assumptions; return { applied_overrides: o, base_saved: f(RG.plan.model(A)), base_with_overrides: f(RG.plan.model({ ...A, ...o })), stretch_saved: f(RG.plan.model({ ...RG.PRESETS.stretch, ...capOf(A) })), stretch_with_overrides: f(RG.plan.model({ ...RG.PRESETS.stretch, ...capOf(A), ...o })), method: 'busiest night (Sat) holds bed_use × peak_share of outstation guests; guests beyond beds ÷ that share are cut' }; },
   list_tasks: ({ status, owner, campaign_id } = {}) => ({ as_of: S.ws.asOf, tasks: S.ws.tasks.filter(t => (!status || t.status === status) && (!owner || t.owner === owner) && (!campaign_id || t.campaign_id === campaign_id)).map(t => ({ ...t, overdue: t.status !== 'done' && t.due < S.ws.asOf })) }),
   calculate: ({ expression }) => RG.calculate(expression),
-  propose_task: (a) => { const id = 'P-' + uid(''); S.ws.proposals = S.ws.proposals || {}; S.ws.proposals[id] = { kind: 'task', ...a, created_at: new Date().toISOString() }; S.turnProposals.push(id); return { proposal_id: id, status: 'shown to the user as a card; NOT created until they press Confirm' }; },
-  propose_campaign_update: (a) => { const c = S.ws.campaigns.find(x => x.id === a.campaign_id); if (!c) return { error: 'unknown campaign_id', valid_ids: S.ws.campaigns.map(x => x.id) }; const id = 'P-' + uid(''); S.ws.proposals = S.ws.proposals || {}; S.ws.proposals[id] = { kind: 'campaign', ...a, created_at: new Date().toISOString() }; S.turnProposals.push(id); return { proposal_id: id, status: 'shown as a card; NOT applied until the user presses Confirm' }; },
+  propose_task: (a) => { if (!a.owner || !a.due) return { error: 'owner and due are required' }; const id = newProposal('task', a); return { proposal_id: id, status: 'shown to the user as a card; NOT created until they press Confirm' }; },
+  propose_budget_transfer: (a) => { const p = RG.ops.previewTransfer(S.ws, a.from_id, a.to_id, Number(a.amount_inr), S.ws.asOf); if (!p.ok) return { rejected: true, reason: p.reason, from_balance: p.from_balance }; const id = newProposal('transfer', { from_id: a.from_id, to_id: a.to_id, amount_inr: p.amount_inr, reason: a.reason || '', preview: p }); return { proposal_id: id, preview: p, status: 'shown as a card; NOT applied until the user presses Confirm (re-validated then)' }; },
+  propose_campaign_update: (a) => { const c = S.ws.campaigns.find(x => x.id === a.campaign_id); if (!c) return { error: 'unknown campaign_id', valid_ids: S.ws.campaigns.map(x => x.id) }; const ch = { ...(a.changes || {}) }; if ('budget_inr' in ch) return { error: 'Budget changes must use propose_budget_transfer (validated against the transferable balance).' }; const id = newProposal('campaign', { ...a, changes: ch }); return { proposal_id: id, status: 'shown as a card; NOT applied until the user presses Confirm' }; },
 };
 // Small headline pack sent with the first request of each question (about 2 KB), so simple questions need one model call.
 function pack() {
   const M = RG.ops.compute(S.ws), H = RG.hist.compute(S.hist, '2025-04-20'), P = M.plan;
   return { data_version: S.dataVersion,
-    ops2027_simulated: { as_of: M.asOf, forecast_attendees: M.forecast.projected_attendees, commit: 3000, stretch: M.forecast.stretch_target, unique_registrations_to_date: M.totals.unique_registrations, pace_vs_plan: U.r3(M.totals.pace_vs_plan), spend_to_date: M.budget.spent, budget_limit: M.budget.limit,
-      decisions: M.list.map(x => `${x.id} ${x.name}: ${x.decision} (${x.reasons[0] || ''})`) },
+    ops2027_simulated: { as_of: M.asOf, headline: M.headline, unique_registrations_observed: M.totals.unique_registrations, pace_vs_plan: U.r3(M.totals.pace_vs_plan), posted_spend: M.budget.spent, budget_limit: M.budget.limit,
+      decisions: M.list.map(x => `${x.id} ${x.name}: ${x.decision}; triggered rule: ${x.evidence.triggered_rule}`) },
     plan_base: { gross_registrations: P.funnel.gross_registrations, duplicates: P.funnel.duplicate_registrations, unique_registrations: P.funnel.unique_registrations, confirmed: P.funnel.confirmed_registrations, projected_attendees: P.funnel.projected_attendees, commit: P.commit_target, festival_cash: P.budget.festival_cash },
-    hist2025_final: { verified_attendees: H.tot.visitors, unique_registered: H.tot.registrations, confirmed_registrations: H.tot.confirmed_registrations, unattributed: H.tot.unattributed_visitors, net_spend: H.tot.spend, confirmed_showup: { value: U.r3(H.tot.rates.confirmed_showup), formula: '1,925 ÷ 2,500 confirmed people' }, cost_per_verified_attendee: Math.round(H.cost_per_verified_attendee * 100) / 100, goal: H.target.visitors_goal } };
+    hist2025_final: { verified_attendees: H.tot.visitors, unique_registered: H.tot.registrations, confirmed_registrations: H.tot.confirmed_registrations, unattributed: H.tot.unattributed_visitors, net_spend: H.tot.spend, confirmed_showup: { value: U.r3(H.tot.rates.confirmed_showup), formula: '1,925 ÷ 2,500 confirmed people' }, cost_per_verified_attendee: Math.round(H.cost_per_verified_attendee * 100) / 100, goal: H.target.visitors_goal, note: 'for any other 2025 date call hist_snapshot' } };
 }
 function clampHist(d) { if (!d) return S.histAsOf; d = String(d).slice(0, 10); return d < '2025-01-15' ? '2025-01-15' : d > '2025-04-20' ? '2025-04-20' : d; }
 function cleanOverrides(o) { const out = {}; for (const [k, v] of Object.entries(o || {})) if (k in RG.PRESETS.base && k !== 'label' && isFinite(Number(v))) out[k] = Number(v); return out; }
 
-async function ask(q) {
-  q = String(q || '').trim(); if (S.busy || !q) return; S.busy = true; $('#chatInput').value = ''; openChat();
-  addMsg('user', esc(q)); const wait = addMsg('bot', '<span class="muted">Checking the data…</span>');
-  const mark = S.chat.length; S.chat.push({ role: 'user', parts: [{ text: q }] }); S.turnProposals = []; const used = [];
+// Questions run one at a time in order; a question asked while another is pending is queued, never dropped.
+S.chain = Promise.resolve(); S.pending = 0;
+function ask(q) {
+  q = String(q || '').trim(); if (!q) return Promise.resolve({ ok: false });
+  $('#chatInput').value = ''; openChat(); S.pending++; S.busy = true; renderTour();
+  const queued = S.pending > 1; const userMsg = addMsg('user', esc(q) + (queued ? ' <span class="muted">(queued)</span>' : ''));
+  const p = S.chain.then(() => runAsk(q, userMsg));
+  S.chain = p.catch(() => {});
+  return p.finally(() => { S.pending--; S.busy = S.pending > 0; renderTour(); });
+}
+async function runAsk(q, userMsg) {
+  const wait = addMsg('bot', '<span class="muted">Checking the data…</span>');
+  const mark = S.chat.length; S.chat.push({ role: 'user', parts: [{ text: q }] }); S.turnProposals = []; const used = [], results = [];
   try {
     for (let round = 0; round < 7; round++) {
       const call = () => fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: S.chat.slice(-40), view: TOOLS.get_current_view(), pack: round === 0 ? pack() : null }) });
@@ -467,36 +530,79 @@ async function ask(q) {
       S.chat.push(j.content);
       const calls = (j.content.parts || []).filter(p => p.functionCall);
       if (!calls.length) { const text = (j.content.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('\n').trim();
-        wait.innerHTML = md(text || '(no answer)') + (used.length ? `<div class="tools">data used: ${used.map(esc).join(', ')}</div>` : ''); S.turnProposals.forEach(id => actionCard(wait, id)); break; }
+        wait.innerHTML = md(text || '(no answer)') + evidenceCard(results, text) + (used.length ? `<div class="tools">data used: ${used.map(esc).join(', ')}</div>` : '');
+        S.turnProposals.forEach(id => actionCard(wait, id)); if (S.turnProposals.length) WSStore.save(S.ws);
+        if (S.tourStep === 3 || S.tourStep === 4) S.tourFailed = false;
+        return { ok: true, proposals: S.turnProposals.slice() }; }
       wait.innerHTML = `<span class="muted">Calling ${calls.map(c => esc(c.functionCall.name)).join(', ')}…</span>`;
-      const resp = calls.map(c => { const fn = TOOLS[c.functionCall.name]; let out; try { out = fn ? fn(c.functionCall.args || {}) : { error: 'unknown tool' }; } catch (err) { out = { error: String(err.message || err) }; } used.push(c.functionCall.name); return { functionResponse: { name: c.functionCall.name, response: { result: out, data_version: S.dataVersion } } }; });
+      const resp = calls.map(c => { const fn = TOOLS[c.functionCall.name]; let out; try { out = fn ? fn(c.functionCall.args || {}) : { error: 'unknown tool' }; } catch (err) { out = { error: String(err.message || err) }; } used.push(c.functionCall.name); results.push([c.functionCall.name, out]); return { functionResponse: { name: c.functionCall.name, response: { result: out, data_version: S.dataVersion } } }; });
       S.chat.push({ role: 'user', parts: resp });
-      if (round === 6) wait.innerHTML = '<span class="muted">Stopped after too many tool calls. Please ask a narrower question.</span>';
     }
-  } catch (err) { wait.className = 'msg bot err'; wait.textContent = 'Copilot error: ' + err.message + ' The dashboard still works; try again in a moment.'; S.chat.length = mark; }
-  S.busy = false;
+    wait.innerHTML = '<span class="muted">Stopped after too many tool calls. Please ask a narrower question.</span>'; S.chat.length = mark; return { ok: false };
+  } catch (err) {
+    S.chat.length = mark; if (S.tourStep === 3 || S.tourStep === 4) S.tourFailed = true;
+    wait.className = 'msg bot err'; wait.innerHTML = `Copilot error: ${esc(err.message)} The dashboard still works. <button class="btn xs o" data-retry="${esc(q)}">Retry</button>`;
+    return { ok: false, error: err.message };
+  }
+}
+/** Evidence shown under an answer comes from the engine's tool results, not from the model's wording. */
+function evidenceCard(results, text) {
+  const items = []; const t = String(text || '').toLowerCase();
+  for (const [name, out] of results) {
+    if (!out || out.error) continue;
+    if (name === 'ops_campaigns' && Array.isArray(out.campaigns)) {
+      let cs = out.campaigns; if (cs.length > 1) cs = cs.filter(c => t.includes(c.id.toLowerCase()) || t.includes(shortName(c.name).toLowerCase()));
+      cs.slice(0, 3).forEach(c => items.push(evidenceBlock(c.evidence)));
+    }
+    if ((name === 'hist_snapshot') && out.evidence) items.push(`<div class="evidence"><div><span class="ev-k">Observed</span> ${esc(out.evidence.claim)}: <b>${fmt(out.evidence.value)}</b></div><div><span class="ev-k">Rule</span> ${esc(out.evidence.rule)}</div><div><span class="ev-k">Source</span> ${esc(out.evidence.source)} · end of ${esc(out.evidence.as_of)} IST</div></div>`);
+    if (name === 'hist_compare_dates' && out.a && out.b) [out.a, out.b].forEach(h => items.push(`<div class="evidence"><div><span class="ev-k">Observed</span> verified attendees <b>${fmt(h.verified_external_attendees)}</b> · net spend <b>${inr(h.net_spend_inr)}</b></div><div><span class="ev-k">Source</span> CampusFest 2025 original dataset · end of ${esc(h.as_of_end_of_day_IST)} IST</div></div>`));
+    if ((name === 'preview_transfer') && out) items.push(`<div class="evidence"><div><span class="ev-k">Transfer check</span> ${out.ok ? `allowed: forecast ${fmt(out.forecast_before)} → ${fmt(out.forecast_after)}, total allocated ${inr(out.allocated_before)} unchanged` : 'rejected: ' + esc(out.reason)}</div><div><span class="ev-k">Source</span> engine transfer validation · as of ${esc(S.ws.asOf)}</div></div>`);
+  }
+  const uniq = [...new Set(items)];
+  return uniq.length ? `<div class="ev-wrap"><div class="ev-title">Evidence from the engine</div>${uniq.slice(0, 4).join('')}</div>` : '';
+}
+/** Deterministic fallback draft (no AI) built from the engine's evidence. Same Confirm/Dismiss path as Copilot drafts. */
+function draftFromRule(campaignId, step) {
+  const M = RG.ops.compute(S.ws, S.ws.asOf); const x = M.list.find(y => y.id === campaignId); if (!x) return; S.turnProposals = [];
+  const act = x.decision === 'STOP' ? (x.initiative === 'tour' ? `Cancel the ${shortName(x.name)} region` : `Stop ${x.name}`) : `Change ${x.name}`;
+  const id = newProposal('task', { title: `${act}`, campaign_id: x.id, owner: x.owner, due: addDays(S.ws.asOf, 3), priority: 'high', description: `${x.decision}: ${x.evidence.triggered_rule}. Transferable balance ${inr(x.balance.transferable)}.`, expected_impact: x.balance.transferable > 0 ? `Frees ${inr(x.balance.transferable)} for a better campaign` : 'Stops further effort on a region below its stop line', supporting_metric: x.evidence.triggered_rule, completion_criteria: `${shortName(x.name)} marked stopped and the decision recorded`, drafted_by: 'engine rule (no AI)' });
+  if (step != null) S.ws.proposals[id].tour_step = step;
+  openChat(); const host = addMsg('bot', `<b>Draft from the rule (no AI).</b> Built from the engine’s evidence for ${esc(x.name)}.`); actionCard(host, id); WSStore.save(S.ws); S.tourFailed = false; renderTour();
 }
 function actionCard(host, id) {
   const p = (S.ws.proposals || {})[id]; if (!p) return; const box = document.createElement('div'); box.className = 'action';
   const camp = cid => (S.ws.campaigns.find(c => c.id === cid) || {}).name || cid || '–';
-  if (p.kind === 'task') box.innerHTML = `<b>Proposed task</b> <span class="muted">(not created yet)</span><br><b>${esc(p.title)}</b><table class="compact"><tbody><tr><td>Campaign</td><td>${esc(camp(p.campaign_id))}</td></tr><tr><td>Owner</td><td>${esc(p.owner || 'unassigned')}</td></tr><tr><td>Due</td><td>${esc(p.due || '–')}</td></tr><tr><td>Priority</td><td>${esc(p.priority || 'medium')}</td></tr><tr><td>Description</td><td>${esc(p.description || '')}</td></tr><tr><td>Expected impact</td><td>${esc(p.expected_impact || '')}</td></tr><tr><td>Supporting metric</td><td>${esc(p.supporting_metric || '')}</td></tr><tr><td>Done when</td><td>${esc(p.completion_criteria || '')}</td></tr></tbody></table>`;
+  if (p.kind === 'task') box.innerHTML = `<b>Proposed task</b> <span class="muted">(not created yet${p.drafted_by ? '; ' + esc(p.drafted_by) : ''})</span><br><b>${esc(p.title)}</b><div class="tscroll"><table class="compact"><tbody><tr><td>Campaign</td><td>${esc(camp(p.campaign_id))}</td></tr><tr><td>Owner</td><td>${esc(p.owner || 'unassigned')}</td></tr><tr><td>Due</td><td>${esc(p.due || '–')}</td></tr><tr><td>Priority</td><td>${esc(p.priority || 'medium')}</td></tr><tr><td>Description</td><td>${esc(p.description || '')}</td></tr><tr><td>Expected impact</td><td>${esc(p.expected_impact || '')}</td></tr><tr><td>Supporting metric</td><td>${esc(p.supporting_metric || '')}</td></tr><tr><td>Done when</td><td>${esc(p.completion_criteria || '')}</td></tr></tbody></table></div>`;
+  else if (p.kind === 'transfer') box.innerHTML = `<b>Proposed budget transfer</b> <span class="muted">(not applied yet; re-checked on Confirm)</span><br>${inr(p.amount_inr)} from <b>${esc(camp(p.from_id))}</b> to <b>${esc(camp(p.to_id))}</b><div class="muted">Forecast ${fmt(p.preview.forecast_before)} → ${fmt(p.preview.forecast_after)} · total allocated ${inr(p.preview.allocated_before)} unchanged · ${esc(p.reason || '')}</div>`;
   else box.innerHTML = `<b>Proposed change</b> to ${esc(camp(p.campaign_id))} <span class="muted">(not applied yet)</span><br>${Object.entries(p.changes || {}).map(([k, v]) => `${esc(k)} → <b>${esc(v)}</b>`).join(' · ')}<div class="muted">${esc(p.reason || '')}</div>`;
   box.insertAdjacentHTML('beforeend', `<div class="toolbar"><button class="btn sm o" data-confirm="${id}">Confirm</button><button class="btn sm g" data-dismiss="${id}">Dismiss</button></div>`); host.appendChild(box);
 }
 async function confirmProposal(id, btn) {
-  const p = (S.ws.proposals || {})[id]; if (!p) return; btn.disabled = true;
+  const p = (S.ws.proposals || {})[id]; const box = btn && btn.closest('.action'); if (!p) return; if (btn) btn.disabled = true;
+  const say = h => { if (box) box.innerHTML = h; };
+  if (p.status === 'dismissed') return say('<span class="muted">This draft was dismissed. Nothing was created.</span>');
+  if (p.status === 'confirmed' || S.ws.tasks.some(t => t.proposal_id === id)) return say('<span class="muted">Already done. No duplicate made.</span>');
+  p.status = 'confirmed';
   if (p.kind === 'task') {
-    if (S.ws.tasks.some(t => t.proposal_id === id)) { btn.closest('.action').innerHTML = '<span class="muted">Already created. No duplicate made.</span>'; return; }
-    const row = { id: uid('TK-'), proposal_id: id, title: p.title, owner: p.owner || '', due: p.due || addDays(S.ws.asOf, 7), status: 'todo', priority: p.priority || 'medium', campaign_id: p.campaign_id || null, description: p.description || '', expected_impact: p.expected_impact || '', supporting_metric: p.supporting_metric || '', completion_criteria: p.completion_criteria || '', source: 'copilot', created_at: new Date().toISOString() };
-    S.ws.tasks.push(row); await commit('task created by Copilot', row.title); btn.closest('.action').innerHTML = `✓ Task created in Tasks: <b>${esc(row.title)}</b>`;
+    const row = { id: uid('TK-'), proposal_id: id, title: p.title, owner: p.owner || '', due: p.due || addDays(S.ws.asOf, 7), status: 'todo', priority: p.priority || 'medium', campaign_id: p.campaign_id || null, description: p.description || '', expected_impact: p.expected_impact || '', supporting_metric: p.supporting_metric || '', completion_criteria: p.completion_criteria || '', source: p.drafted_by ? 'rule draft' : 'copilot', created_at: new Date().toISOString() };
+    S.ws.tasks.push(row); await commit('task created (confirmed)', row.title); say(`✓ Task created in Tasks: <b>${esc(row.title)}</b> · ${esc(row.owner)} · due ${esc(row.due)}`);
     S.chat.push({ role: 'user', parts: [{ text: `[app note: the user confirmed proposal ${id}; task "${row.title}" now exists]` }] }); S.chat.push({ role: 'model', parts: [{ text: 'Noted.' }] });
+  } else if (p.kind === 'transfer') {
+    const r = await applyTransferSaved(p.from_id, p.to_id, p.amount_inr);
+    if (!r.ok) { p.status = 'rejected'; await WSStore.save(S.ws); return say(`<span class="bad">Not applied: ${esc(r.reason)}</span>`); }
+    S.ws.proposals[id] = { ...p, status: 'confirmed' }; await WSStore.save(S.ws); say(`✓ Transfer applied. Forecast now <b>${fmt(r.forecast)}</b> (preview ${fmt(p.preview.forecast_after)}).`);
   } else {
-    const c = S.ws.campaigns.find(x => x.id === p.campaign_id); if (!c) return; if (p.applied) return; const ch = p.changes || {};
-    for (const k of ['status', 'owner']) if (ch[k] != null) c[k] = String(ch[k]); for (const k of ['budget_inr', 'plan_regs']) if (ch[k] != null && isFinite(Number(ch[k]))) c[k] = Number(ch[k]);
-    p.applied = true; await commit('campaign changed by Copilot (confirmed)', `${c.name}: ${JSON.stringify(ch)}`); btn.closest('.action').innerHTML = `✓ Applied to ${esc(c.name)}. Dashboard updated.`;
-    S.chat.push({ role: 'user', parts: [{ text: `[app note: the user confirmed change ${id} to ${c.name}: ${JSON.stringify(ch)}]` }] }); S.chat.push({ role: 'model', parts: [{ text: 'Noted.' }] });
+    const c = S.ws.campaigns.find(x => x.id === p.campaign_id); if (!c) return; const ch = p.changes || {};
+    for (const k of ['status', 'owner']) if (ch[k] != null) c[k] = String(ch[k]); if (ch.plan_regs != null && isFinite(Number(ch.plan_regs))) c.plan_regs = Number(ch.plan_regs);
+    await commit('campaign changed (confirmed)', `${c.name}: ${JSON.stringify(ch)}`); say(`✓ Applied to ${esc(c.name)}. Dashboard updated.`);
   }
+  renderTour();
+}
+async function dismissProposal(id, btn) {
+  const p = (S.ws.proposals || {})[id]; const box = btn && btn.closest('.action'); if (!p) return;
+  if (p.status === 'confirmed') { if (box) box.innerHTML = '<span class="muted">Already confirmed; dismiss does nothing.</span>'; return; }
+  p.status = 'dismissed'; await WSStore.save(S.ws); if (box) box.innerHTML = '<span class="muted">Dismissed. Nothing was created or changed.</span>'; renderTour();
 }
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('#tour').hidden = true; } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); } });
 init().catch(err => { console.error(err); $('#view').innerHTML = `<div class="card bad">Could not start: ${esc(err.message)}</div>`; });
