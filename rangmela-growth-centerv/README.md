@@ -1,10 +1,23 @@
 # Rangmela Growth Center: RISA Labs Growth APM Assignment
 
-**Author:** Rahul Ranwa · **Challenge:** A, Attendee Growth · **Fest:** Rangmela ’27, Kolkata, Fri–Sun 26–28 March 2027
+## ▶ Live dashboard: **https://rangmela-growth-center.vercel.app**
 
-- **Live app:** https://rangmela-growth-center.vercel.app (no login; each browser gets its own sandbox). For a throwaway copy, open https://rangmela-growth-center.vercel.app/?demo: a disposable demo workspace whose id stays in the URL (a reload returns to it) and that leaves your normal sandbox untouched.
-- **Part 1 deck:** `Rangmela27_Strategy_Rahul_Ranwa_v6.pdf` (3 slides, submitted separately)
-- **Status:** working prototype, not production software (see §14).
+No login. Each browser gets its own sandbox. For a throwaway copy, open **https://rangmela-growth-center.vercel.app/?demo** (a disposable demo workspace; a reload returns to it).
+
+**Author:** Rahul Ranwa · **Challenge:** A, Attendee Growth · **Fest:** Rangmela ’27, Kolkata, Fri–Sun 26–28 March 2027 · **Deck:** `Rangmela rahul.pdf` (3 slides, with the live link on every slide) · **Status:** working prototype (see §14)
+
+**What the brief asked for, and where it is:**
+
+| Brief item | Section |
+|---|---|
+| Research | §R Research |
+| Assumptions | §11 Assumptions and sources |
+| Detailed calculations | §3 Historical processing (with benchmark verification) and §4 The 2027 model, step by step |
+| Data sources | §R Research and §11 |
+| Prioritization framework | §4 Prioritisation (score = visitors × confidence ÷ effort) and §5 Experiments and decision states |
+| Setup instructions | §8 Architecture and setup |
+| Tools used | §12 Tools used |
+| Known limitations | §14 Known limitations and future work |
 
 ---
 
@@ -18,7 +31,7 @@
 - **Stretch:** 4,119 attendees, capped by beds on the busiest night.
 - **Downside:** 2,133 attendees, if sponsors fail and conversion rates are weaker.
 
-**Why Kolkata.** It is the rail and air hub for eastern India. There are 6,150 colleges in West Bengal and the five neighbouring states (AISHE 2022-23, W). The 12 City Tour cities (Patna, Ranchi, Bhubaneswar and others) are an overnight train away. The Good Friday weekend gives a 3-day window between mid-February and mid-April exams.
+**Why Kolkata.** It is the rail and air hub for eastern India. We target 400 colleges across six states (planning assumption). The 12 City Tour cities (Patna, Ranchi, Bhubaneswar and others) are an overnight train away. The Good Friday weekend gives a 3-day window between mid-February and mid-April exams.
 
 **Strategy, ranked:**
 1. Past-visitor win-back with friend codes.
@@ -28,6 +41,21 @@
 5. Sponsor-funded creator reels.
 
 We keep the five cheapest 2025 channels. Paid social is cut to ₹30k of retargeting. Creators are no longer paid in cash: sponsors fund the reels.
+
+## R. Research
+
+What the 2025 data and outside references told us, and the decision each finding drove. (D) = RISA Labs 2025 dataset, (W) = web source, (A) = assumption.
+
+| Finding | Evidence | Decision it drove |
+|---|---|---|
+| Referrals and organic were the cheapest channels | ₹69 and ₹72 per verified visitor, vs ₹274 paid social and ₹337 creators (D) | Win-back with friend codes is bet #1; paid social cut to ₹30k retargeting; creators paid by sponsors, not cash |
+| College partners brought people who actually came | 86% show-up from college partners (D) | GSec college contingents (bet #2), groups of 8+ |
+| Registration is not attendance | 77% of confirmed registrants attended: 1,925 ÷ 2,500 (D) | Every target is in verified attendees; show-up is tracked per channel |
+| Demand arrives late | 46% of registrations came in the last 4 weeks (D) | A 26 Feb planning gate (≥2,171 registrations) instead of judging in January |
+| 2025 missed its goal on the same budget | 2,050 verified vs a 2,200 goal; ₹2.74L net spend; ₹133.66 per verified visitor, ₹142.34 per campaign-attributed visitor (D) | Growth must come from cheaper channels and new reach, not more spend |
+| Out-of-town visitors need beds | Stretch demand needs 1,546 beds on Saturday vs 1,200 available (model) | Bed cap built into the forecast; stretch capped at 4,119 |
+| Peer fest pricing | Spring Fest (IIT Kharagpur) stay package ₹2,240 (W) | ₹1,999 pass + stay bundle, under ₹2,000 |
+| The calendar helps | 26–28 Mar 2027 is the Good Friday long weekend | A 3-day fest that outstation students can attend without missing classes |
 
 ## 2. Two environments, never mixed
 
@@ -427,30 +455,33 @@ Two Copilot issues found in this run were fixed and redeployed the same day: an 
 
 ## 11. Assumptions and sources
 
-- **(W)** AISHE 2022-23: 6,150 colleges in West Bengal plus Bihar, Jharkhand, Odisha, Assam and Chhattisgarh. Spring Fest IIT Kharagpur accommodation at ₹2,240, used only as a pricing reference.
+- **(W)** Spring Fest IIT Kharagpur accommodation at ₹2,240, used only as a pricing reference.
 - **(D)** Every 2025 rate comes from the RISA Labs dataset through `engine.js`.
 - **(A)** Every other input is listed with its reason in the simulator (`ASSUMPTION_META` in `engine.js`). The main ones:
   - 7,000 past visitors: about 1,400 a year × 5 years, with 2025 at 2,050.
-  - 400 colleges: hostel colleges filtered from the 6,150.
+  - 400 colleges: hostel colleges targeted across West Bengal, Bihar, Jharkhand, Odisha, Assam and Chhattisgarh (planning assumption).
   - 42 ambassadors: 3–4 per target college across 12 cities.
   - 12 cities and 15 creators: organiser decisions.
   - The 20% overlap, the 85% core carry-over, the stay mix and 1,200 beds per night.
 
 **Audience levels.**
-- **Addressable:** students of those 6,150 colleges plus Kolkata.
+- **Addressable:** college students in West Bengal and the five neighbouring states, plus Kolkata.
 - **Reachable:** the planned contacts (7,000 past visitors, 400 colleges, 42 ambassadors, 2,400 tour entries, 15 reels).
 - **Identified leads:** 5,202.
 - **Unique registrations:** 4,021.
 
-## 12. AI use and verification
+## 12. Tools used
 
-- **Built with Claude (Anthropic)** as a coding and analysis assistant:
-  - the engine, UI, tests, deck build script and this README were drafted with it;
-  - the strategy choices, fest details, City Tour, pricing and sponsor-funded reels came from me (Rahul Ranwa).
-- **Runtime AI:** Google Gemini 2.5 Flash via AI Studio.
-- **Reused:** Chart.js, supabase-js, OpenMoji icons (CC BY-SA, in the deck).
-- **Independently verified:** all 2025 numbers against the independently calculated benchmark table (§3). Model arithmetic is checked by the test suite. The deck numbers are generated from the same engine.
-- **Not verified:** every (A) assumption, and all 2027 simulated operations, which are illustrative by design.
+| Purpose | Tools |
+|---|---|
+| Analysis, coding help and copy edits | Claude (AI assistant), Node.js, Python |
+| Data | RISA Labs 2025 dataset (Google Drive), processed by the shared engine (`engine.js`) |
+| Design | Canva and Figma (layout and visual references), PowerPoint (PptxGenJS) for the deck, LibreOffice for PDF export, OpenMoji icons (CC BY-SA) |
+| App | Chart.js, Supabase (saved workspaces), Vercel (hosting and the `/api/chat` function), GitHub |
+| In-app AI Copilot | Google Gemini through AI Studio, with function calling into the same engine |
+| Testing | Node test runner (`tests/run.mjs`), Playwright with Chrome (`tests/ui.py`) |
+
+**Who did what.** The strategy choices, fest details, City Tour, pricing and sponsor-funded reels are mine (Rahul Ranwa). AI assistance was used to draft code, tests and text, and every number was checked: all 2025 figures against the benchmark table (§3), model arithmetic by the test suite, and deck numbers generated from the same engine. Not verified by data: the (A) assumptions and the simulated 2027 operations, which are illustrative by design.
 
 ## 13. Demo walkthrough (about 5 minutes)
 
