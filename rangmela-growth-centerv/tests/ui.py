@@ -30,6 +30,8 @@ def chat_route(route):
         else:
             txt = 'Done.'
         resp = {'role': 'model', 'parts': [{'text': txt}]}
+    elif '(direct)' in q:
+        resp = {'role': 'model', 'parts': [{'text': 'Ranchi is at STOP; cancel the region.'}]}
     elif 'Create a task' in q:
         m = re.search(r'due (\d{4}-\d{2}-\d{2})', q); due = m.group(1) if m else '2026-12-17'
         resp = {'role': 'model', 'parts': [{'functionCall': {'name': 'propose_task', 'args': {'title': 'Cancel the Ranchi region', 'campaign_id': 'T-RAN', 'owner': 'Kabir Sen', 'due': due, 'priority': 'high', 'description': 'entries 84 < 100', 'expected_impact': 'stop effort on a failing region', 'supporting_metric': 'entries 84 < 100', 'completion_criteria': 'Ranchi marked stopped'}}}]}
@@ -136,6 +138,9 @@ with sync_playwright() as p:
     pg.evaluate("ask('Why is Ranchi stopped? (terse)')"); pg.wait_for_function("S.pending === 0", timeout=15000)
     rl = pg.inner_text('#chatBody .msg.bot >> nth=-1')
     ok('answer that omits the rule gets the engine rule line first', 'Engine decision' in rl and 'entries 84 < 100' in rl, rl)
+    pg.evaluate("ask('Why is City Tour · Ranchi (pilot) at STOP? (direct)')"); pg.wait_for_function("S.pending === 0", timeout=15000)
+    dr = pg.inner_text('#chatBody .msg.bot >> nth=-1')
+    ok('answer given without a tool call still shows engine evidence and the rule', 'EVIDENCE FROM THE ENGINE' in dr.upper() and 'entries 84 < 100' in dr, dr)
     bad = pg.evaluate("TOOLS.propose_campaign_update({ campaign_id: 'T-RAN', changes: { status: 'Inactive' }, reason: 'x' })")
     ok('campaign update with an invalid status is rejected', 'error' in bad, bad)
     # queueing: two questions back to back
