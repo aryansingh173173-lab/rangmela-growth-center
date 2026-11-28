@@ -158,6 +158,50 @@ with sync_playwright() as p:
     ok('Next stays held after a failure', pg.locator('[data-tour-next]').is_disabled())
     ctx.close()
 
+    # ---------- F. budget transfers across as-of dates (disposable demo workspaces) ----------
+    ctx, pg = new_page(b); pg.goto(BASE); pg.wait_for_selector('.targets'); own = pg.evaluate("localStorage.getItem('rangmela_sandbox')")
+    pg.goto(BASE + '?demo'); pg.wait_for_selector('.targets'); demo = pg.evaluate('S.sandbox')
+    ok('?demo opens a disposable workspace and leaves the visitor sandbox untouched', demo.startswith('demo-') and 'disposable demo workspace' in pg.inner_text('#mode') and pg.evaluate("localStorage.getItem('rangmela_sandbox')") == own, (demo, own))
+    def preview(frm, to, amt):
+        pg.select_option('#realloc select[name=from]', frm); pg.select_option('#realloc select[name=to]', to); pg.fill('#realloc input[name=amount]', str(amt)); pg.click('#realloc button'); pg.wait_for_timeout(200)
+        return pg.inner_text('#reallocOut')
+    # Case 1: End Nov is a historical snapshot: preview only, no Apply action anywhere
+    pg.click('#quick button:has-text("End Nov")'); pg.wait_for_timeout(300); pg.click('#tabs button[data-tab="simulator"]'); pg.wait_for_timeout(300)
+    ok('End Nov: banner and simulator mark a historical snapshot (preview only)', 'HISTORICAL SNAPSHOT' in pg.inner_text('#mode') and pg.locator('#histNote').count() == 1)
+    for frm, amt in (('K2', 1000), ('T-RAN', 5000)):
+        out = preview(frm, 'W1', amt)
+        ok(f'End Nov: {frm} ₹{amt:,} shows a preview but no Apply action', pg.locator('#applyRealloc').count() == 0 and 'Forecast at 2026-11-30' in out and 'Preview only' in out, out)
+    ok('End Nov: Ranchi preview explains the ledger has ₹0', '= ₹0' in pg.inner_text('#previewOnly'), pg.inner_text('#previewOnly'))
+    r = pg.evaluate("applyTransferSaved('K2', 'W1', 1000, { asOf: '2026-11-30' })")
+    ok('End Nov: the shared write path refuses a historical request', r['ok'] is False and r.get('historical') is True, r)
+    cp = pg.evaluate("TOOLS.propose_budget_transfer({ from_id: 'K2', to_id: 'W1', amount_inr: 1000, reason: 'test' })")
+    ok('End Nov: Copilot cannot draft a transfer (preview only, no card)', cp.get('preview_only') is True and 'proposal_id' not in cp, cp)
+    ok('End Nov: nothing was written', pg.evaluate("[RG.ops.compute(S.ws).budget.allocated, (S.ws.transfers || []).length]") == [298000, 0])
+    # Case 2: 14 Dec gate: Ranchi ₹5,000 rejected because ₹0 is transferable
+    pg.click('#quick button:has-text("Pilot gate")'); pg.wait_for_timeout(300)
+    out = preview('T-RAN', 'W1', 5000)
+    ok('14 Dec gate: Ranchi ₹5,000 rejected (₹0 transferable), no Apply, not a historical view', 'Nothing is transferable' in out and '= ₹0' in out and pg.locator('#applyRealloc').count() == 0 and 'HISTORICAL' not in pg.inner_text('#mode'), out)
+    r = pg.evaluate("applyTransferSaved('T-RAN', 'W1', 5000, { asOf: '2026-12-14' })")
+    ok('14 Dec gate: the shared write path also rejects Ranchi ₹5,000', r['ok'] is False and '= ₹0' in r['reason'], r)
+    # Case 3: valid ₹1,000 preserves allocation, matches the preview, survives reload
+    preview('K2', 'W1', 1000); prev = pg.evaluate('S.lastTransfer')
+    ok('valid ₹1,000 preview can be applied (Apply shown)', prev['can_apply'] is True and pg.locator('#applyRealloc').count() == 1, prev.get('apply_block'))
+    pg.once('dialog', lambda d: d.accept()); pg.click('#applyRealloc'); pg.wait_for_timeout(800)
+    got = pg.evaluate("(() => { const M = RG.ops.compute(S.ws, S.ws.asOf); return [M.budget.allocated, M.forecast.projected_attendees, S.ws.transfers.length]; })()")
+    ok('valid ₹1,000: total allocated cash preserved and forecast equals the preview', got == [298000, prev['forecast_after'], 1] and prev['allocated_before'] == prev['allocated_after'] == 298000, (got, prev['forecast_after']))
+    pg.reload(); pg.wait_for_selector('.targets')
+    rel = pg.evaluate("(() => { const M = RG.ops.compute(S.ws, S.ws.asOf); const t = S.ws.transfers[0]; return [S.sandbox, M.budget.allocated, M.forecast.projected_attendees, S.ws.transfers.length, t.from, t.to, t.amount_inr, t.checked_against_ledger]; })()")
+    ok('valid ₹1,000 survives reload in the same disposable workspace', rel == [demo, 298000, prev['forecast_after'], 1, 'K2', 'W1', 1000, '2026-12-14'], rel)
+    ctx.close()
+    # Copilot Confirm uses the same guard across dates
+    ctx, pg = new_page(b); pg.goto(BASE + '?demo'); pg.wait_for_selector('.targets')
+    pid = pg.evaluate("(async () => { const r = TOOLS.propose_budget_transfer({ from_id: 'K2', to_id: 'W1', amount_inr: 1000, reason: 'test' }); S.ws.asOf = '2026-11-30'; await WSStore.save(S.ws); render(); return r.proposal_id; })()")
+    r2 = pg.evaluate(f"(async () => {{ await confirmProposal('{pid}', null); return [(S.ws.transfers || []).length, S.ws.proposals['{pid}'].status]; }})()")
+    ok('Copilot Confirm pressed while viewing End Nov is refused; the draft stays open', r2 == [0, 'pending'], r2)
+    r3 = pg.evaluate(f"(async () => {{ S.ws.asOf = '2026-12-14'; await WSStore.save(S.ws); await confirmProposal('{pid}', null); await confirmProposal('{pid}', null); return [S.ws.transfers.length, S.ws.proposals['{pid}'].status, RG.ops.compute(S.ws).budget.allocated]; }})()")
+    ok('back on 14 Dec, Confirm applies once; a repeat adds nothing; allocation preserved', r3 == [1, 'confirmed', 298000], r3)
+    ctx.close()
+
     # ---------- E. 393 px layout ----------
     ctx, pg = new_page(b, 393, 852); pg.goto(BASE); pg.wait_for_selector('.targets')
     for tab in ['command', 'campaigns', 'simulator', 'plan', 'tasks']:
