@@ -3,7 +3,7 @@
 // declarations, calls Gemini with the key held on the server, and returns the model's turn (text or tool calls).
 // The browser runs any requested tools on the shared engine and sends the results back in the next request.
 
-const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean); // separate free-tier quotas: on 429 the next model is tried
+const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'].filter(Boolean); // separate free-tier quotas: on 429 the next model is tried // separate free-tier quotas: on 429 the next model is tried
 const BUDGET_MS = 50000, PER_CALL_MS = 28000;
 
 const RULES = `You are the Growth Copilot inside "Rangmela Growth Center" for Rangmela '27 (a 3-day college fest in Kolkata, 26–28 Mar 2027, goal 3,000 verified attendees).
@@ -77,7 +77,7 @@ export default async function handler(req, res) {
   if (JSON.stringify(contents).length > 400000) return res.status(413).json({ error: 'Conversation too long. Clear the chat and ask again.' });
   const view = (payload.view ? `\n\nCURRENT VIEW: ${JSON.stringify(payload.view)}` : '') + (payload.pack ? `\n\nPRELOADED HEADLINE DATA (computed by the app's engine for this request; current; use it directly when it answers the question, call tools for anything more detailed): ${JSON.stringify(payload.pack).slice(0, 6000)}` : '');
   const base = { systemInstruction: { parts: [{ text: RULES + view }] }, contents, tools: TOOLS, toolConfig: { functionCallingConfig: { mode: 'AUTO' } } };
-  let last = null, limited = false;
+  let last = null, limited = false; const errors = [];
   for (const model of MODELS) {
     for (const fast of [true, false]) {
       const left = BUDGET_MS - (Date.now() - t0);
@@ -89,12 +89,12 @@ export default async function handler(req, res) {
         content.role = 'model'; if (!Array.isArray(content.parts) || !content.parts.length) content.parts = [{ text: '(no answer returned; try rephrasing)' }];
         return res.status(200).json({ content, model, ms: Date.now() - t0 });
       }
-      last = { status, error: (json?.error?.message || 'Unknown error').slice(0, 300), model };
+      last = { status, error: (json?.error?.message || 'Unknown error').slice(0, 300), model }; errors.push(`${model} ${status}: ${last.error.slice(0, 160)}`);
       if (status === 429) { limited = true; break; }
       if (status === 400 && fast) continue;
       break;
     }
   }
-  if (limited) return res.status(429).json({ error: 'Gemini free-tier quota reached on every model. Wait about a minute and ask again.', detail: last?.error });
+  if (limited) return res.status(429).json({ error: 'Gemini free-tier quota reached on every model. Wait about a minute and ask again.', detail: errors.join(' | ') });
   return res.status(502).json({ error: `Gemini call failed (${last?.status} on ${last?.model}): ${last?.error}` });
 }
