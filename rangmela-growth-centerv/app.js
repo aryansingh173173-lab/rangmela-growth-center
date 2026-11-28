@@ -441,6 +441,15 @@ const TOOLS = {
   propose_task: (a) => { const id = 'P-' + uid(''); S.ws.proposals = S.ws.proposals || {}; S.ws.proposals[id] = { kind: 'task', ...a, created_at: new Date().toISOString() }; S.turnProposals.push(id); return { proposal_id: id, status: 'shown to the user as a card; NOT created until they press Confirm' }; },
   propose_campaign_update: (a) => { const c = S.ws.campaigns.find(x => x.id === a.campaign_id); if (!c) return { error: 'unknown campaign_id', valid_ids: S.ws.campaigns.map(x => x.id) }; const id = 'P-' + uid(''); S.ws.proposals = S.ws.proposals || {}; S.ws.proposals[id] = { kind: 'campaign', ...a, created_at: new Date().toISOString() }; S.turnProposals.push(id); return { proposal_id: id, status: 'shown as a card; NOT applied until the user presses Confirm' }; },
 };
+// Small headline pack sent with the first request of each question (about 2 KB), so simple questions need one model call.
+function pack() {
+  const M = RG.ops.compute(S.ws), H = RG.hist.compute(S.hist, '2025-04-20'), P = M.plan;
+  return { data_version: S.dataVersion,
+    ops2027_simulated: { as_of: M.asOf, forecast_attendees: M.forecast.projected_attendees, commit: 3000, stretch: M.forecast.stretch_target, unique_registrations_to_date: M.totals.unique_registrations, pace_vs_plan: U.r3(M.totals.pace_vs_plan), spend_to_date: M.budget.spent, budget_limit: M.budget.limit,
+      decisions: M.list.map(x => `${x.id} ${x.name}: ${x.decision} (${x.reasons[0] || ''})`) },
+    plan_base: { gross_registrations: P.funnel.gross_registrations, duplicates: P.funnel.duplicate_registrations, unique_registrations: P.funnel.unique_registrations, confirmed: P.funnel.confirmed_registrations, projected_attendees: P.funnel.projected_attendees, commit: P.commit_target, festival_cash: P.budget.festival_cash },
+    hist2025_final: { verified_attendees: H.tot.visitors, unique_registered: H.tot.registrations, confirmed_registrations: H.tot.confirmed_registrations, unattributed: H.tot.unattributed_visitors, net_spend: H.tot.spend, confirmed_showup: { value: U.r3(H.tot.rates.confirmed_showup), formula: '1,925 ÷ 2,500 confirmed people' }, cost_per_verified_attendee: Math.round(H.cost_per_verified_attendee * 100) / 100, goal: H.target.visitors_goal } };
+}
 function clampHist(d) { if (!d) return S.histAsOf; d = String(d).slice(0, 10); return d < '2025-01-15' ? '2025-01-15' : d > '2025-04-20' ? '2025-04-20' : d; }
 function cleanOverrides(o) { const out = {}; for (const [k, v] of Object.entries(o || {})) if (k in RG.PRESETS.base && k !== 'label' && isFinite(Number(v))) out[k] = Number(v); return out; }
 
@@ -450,10 +459,10 @@ async function ask(q) {
   const mark = S.chat.length; S.chat.push({ role: 'user', parts: [{ text: q }] }); S.turnProposals = []; const used = [];
   try {
     for (let round = 0; round < 7; round++) {
-      const call = () => fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: S.chat.slice(-40), view: TOOLS.get_current_view() }) });
+      const call = () => fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: S.chat.slice(-40), view: TOOLS.get_current_view(), pack: round === 0 ? pack() : null }) });
       let r = await call(); if (r.status === 429) { wait.innerHTML = '<span class="muted">AI rate limit, retrying in 15 s…</span>'; await new Promise(res => setTimeout(res, 15000)); r = await call(); }
       const j = await r.json().catch(() => ({ error: 'The Copilot service did not answer.' }));
-      if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
+      if (!r.ok || j.error) { if (j.detail) console.warn('Gemini:', j.detail); throw new Error(j.error || ('HTTP ' + r.status)); }
       if (j.model) $('#chatModel').textContent = ' · ' + j.model;
       S.chat.push(j.content);
       const calls = (j.content.parts || []).filter(p => p.functionCall);
