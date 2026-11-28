@@ -2,7 +2,7 @@
 
 **Author:** Rahul Ranwa · **Challenge:** A, Attendee Growth · **Fest:** Rangmela ’27, Kolkata, Fri–Sun 26–28 March 2027
 
-- **Live app:** https://rangmela-growth-center.vercel.app (no login; each browser gets its own sandbox)
+- **Live app:** https://rangmela-growth-center.vercel.app (no login; each browser gets its own sandbox). For a throwaway copy, open https://rangmela-growth-center.vercel.app/?demo: a disposable demo workspace whose id stays in the URL (a reload returns to it) and that leaves your normal sandbox untouched.
 - **Part 1 deck:** `Rangmela27_Strategy_Rahul_Ranwa_v6.pdf` (3 slides, submitted separately)
 - **Status:** working prototype, not production software (see §14).
 
@@ -252,9 +252,12 @@ It also shows overdue and high-priority tasks, registration pace vs plan, the 20
 Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 
 **Scenario simulator.** Every assumption in §4 is editable, with presets for downside, base and stretch. It shows before → after, which assumption drove each change, and the three scenarios side by side.
-- **Safe budget transfers (`RG.ops.validateTransfer / previewTransfer / applyTransfer`).** Only the transferable balance can move: allocation − posted spend − outstanding obligations.
+- **Safe budget transfers (`RG.ops.validateTransfer / previewTransfer / commitTransfer`).** Only the transferable balance can move: allocation − posted spend − outstanding obligations.
+  - **Across as-of dates:** money moves against the **latest posted ledger** (`RG.ops.ledgerDate`, 14 Dec 2026 in the simulation, or the latest posting if a later one is recorded). An earlier selected date is a **historical snapshot: preview only**. The banner says so, the preview shows the what-if for that date and what the ledger allows, and there is no Apply button. At End Nov, Ranchi's ₹5,000 is not spent yet in the snapshot, but the preview explains that the ledger has ₹0.
+  - **One guarded write path:** Simulator Apply and Copilot Confirm both call `applyTransferSaved` → `RG.ops.commitTransfer`. It reloads the saved workspace, refuses a request made from a historical view, **re-checks funds against the latest posted ledger** (so a posting saved after the preview is caught), and ignores a repeated confirmation. Copilot can't draft a transfer on a historical date (`preview_only`, no card); a Confirm pressed while viewing a historical date is refused and the draft stays open.
+  - Allocation edits in campaign detail are also checked against posted spend on the latest ledger.
   - Rejected with a reason and no Apply button: zero or negative amounts, the same campaign on both sides, amounts above the balance, targets that are finished, stopped or sponsor-funded. Example: Ranchi's ₹5,000 is fully spent at the gate, so "Nothing is transferable … = ₹0".
-  - The preview runs the same engine on a copy of the workspace. **Apply re-reads the saved workspace and re-validates** before saving, so a stale preview can't overspend.
+  - The preview runs the same engine on a copy of the workspace.
   - A valid transfer keeps total allocated cash unchanged (₹2,98,000). Example: ₹10,000 from paid social retargeting (₹16,500 transferable) to past-visitor win-back moves the forecast 3,122 → 3,188, and after Apply and a refresh the forecast equals the preview.
   - New money buys registrations at 70% of the target's plan efficiency (diminishing returns, an assumption).
 - **Saving:** "Save as plan" also needs confirmation.
@@ -329,13 +332,14 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 - **Database:** Supabase. The `workspaces` table holds one JSON document per visitor sandbox, with row-level security. The 2025 mirror tables are select-only (`schema.sql`).
 - **Run locally:** `GEMINI_API_KEY=… SUPABASE_URL=… SUPABASE_ANON_KEY=… node server.js` → http://localhost:3000. Without the Supabase variables it saves in the browser.
 - **Tests:**
-  - Engine: `node tests/run.mjs` (76 checks, no dependencies).
-  - Browser: `PORT=3123 node server.js` in one terminal, then `pip install playwright && python3 tests/ui.py` (41 checks; Gemini is mocked so the run is repeatable; set `CHROME=/path/to/chrome` to use an installed Chrome, `BASE=` for another URL).
+  - Engine: `node tests/run.mjs` (89 checks, no dependencies).
+  - Browser: `PORT=3123 node server.js` in one terminal, then `pip install playwright && python3 tests/ui.py` (56 checks; Gemini is mocked so the run is repeatable; set `CHROME=/path/to/chrome` to use an installed Chrome, `BASE=` for another URL).
 - **Deploy:** import the repo to Vercel with the root set to this folder, add the three environment variables, then run `schema.sql` in the Supabase SQL editor.
 
 ## 9. Test results (executed; nothing below is claimed without running it)
 
-**Engine (`node tests/run.mjs`): 76 passed, 0 failed** (28 Nov 2026).
+**Engine (`node tests/run.mjs`): 89 passed, 0 failed** (28 Nov 2026).
+- **Transfers across as-of dates:** the ledger date is 14 Dec; End Nov is historical and 14 Dec is not; at End Nov, Ranchi ₹5,000 and K2 ₹1,000 both preview but neither can be applied (the ledger shows ₹0 for Ranchi); the write path refuses a historical request and a historical saved view; at the gate, Ranchi ₹5,000 is rejected in preview and on commit (₹0); a valid ₹1,000 keeps ₹2,98,000 allocated, equals the preview and survives a save/reload round trip; the same transfer id twice changes nothing; a ₹16,500 preview becomes "Only ₹12,500" on save after a ₹4,000 posting lands; a later posting moves the ledger date; transfer sources use ledger balances.
 - **Release blocker 1, observability:** End Nov shows 0 Patna and 0 Ranchi registrations (INSUFFICIENT DATA); the 14 Dec gate gives Patna SCALE 231, Ranchi STOP 84, Bhubaneswar SCALE 214; 99 entries → STOP; 200 entries at 24% → CHANGE; 200 at 25% → SCALE once the window closes, INSUFFICIENT DATA while it is open (entries visible, registrations not counted); win-back uses one closed cohort (191 ÷ 2,400), wave 2 excluded until 21 Dec; the pace series uses the same rule.
 - **Release blocker 2, transfers:** Ranchi's ₹5,000 rejected ("Nothing is transferable"); zero, negative, same-campaign, above-balance (₹16,501 vs ₹16,500) and finished-target transfers rejected; a valid transfer keeps ₹2,98,000 allocated, and after apply + reload the forecast equals the preview.
 - **Release blocker 3, evidence:** Ranchi's triggered rule is exactly "entries 84 < 100" (no 25% in it), with source, observed values and as-of date.
@@ -357,7 +361,8 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
   - Editing performance flips decisions and moves the forecast.
   - Actual attendance is null before the fest.
 
-**Browser (`python3 tests/ui.py`, headless Chrome against `server.js`, fresh browser contexts, Gemini mocked with a 1.2 s delay per turn): 41 passed, 0 failed** (28 Nov 2026).
+**Browser (`python3 tests/ui.py`, headless Chrome against `server.js`, fresh browser contexts, Gemini mocked with a 1.2 s delay per turn): 56 passed, 0 failed** (28 Nov 2026).
+- **Transfers across as-of dates (disposable `?demo` workspaces):** `?demo` leaves the visitor sandbox untouched; at End Nov the banner and simulator say "preview only", K2 ₹1,000 and Ranchi ₹5,000 show previews with no Apply action, the write path refuses, Copilot drafts no card, nothing is written; at the gate Ranchi ₹5,000 is rejected (₹0) in the UI and the write path; a valid ₹1,000 shows Apply, keeps ₹2,98,000, equals the preview and survives reload; a Copilot Confirm pressed while viewing End Nov is refused (draft stays open), and back on 14 Dec it applies once with a repeat ignored.
 - **Opening view and dates:** commitment / base plan / forecast / actual shown separately; City Tour funding labelled; End Nov and gate values as above, read from the rendered tables.
 - **Transfers in the UI:** the Ranchi rejection shows the reason and no Apply button; same-campaign, zero and above-balance rejected; Apply + refresh gives the previewed forecast and ₹2,98,000 allocated.
 - **Six-step review at normal click speed:** all six steps complete; Close and continue advances; Next is held while the Copilot is pending and until the task draft is reviewed; Dismiss creates no task; Confirm creates one task (Kabir Sen, due 2026-12-17); a repeated confirm adds nothing; the task survives reload; editing Ranchi to 240 entries / 70 registrations flips it to SCALE.
@@ -404,6 +409,15 @@ Run on the deployed site with the real Gemini API, 27–28 Nov 2026. "Pass" mean
 | Suggested question | "Why is City Tour · Ranchi (pilot) at STOP…" → same rule and evidence card | PASS |
 | 12 April 2025 | 1,430 verified attendees, `hist_snapshot` evidence | PASS |
 
+**Transfers across as-of dates, live retest (28 Nov 2026, disposable workspace `?demo=mx0cpqsfsb2z`, saved to Supabase, clicked through the Simulator):**
+
+| Case | Observed | Result |
+|---|---|---|
+| 1. End Nov, historical preview | K2 → win-back ₹1,000 and Ranchi ₹5,000 both showed a preview (forecast at 2026-11-30: 3,090 → 3,097 for K2) and **no Apply button**, with "Preview only … latest posted ledger (2026-12-14)"; the shared write path refused; Copilot returned `preview_only` with no card; saved workspace unchanged (0 transfers, ₹2,98,000) | PASS |
+| 2. 14 Dec gate, Ranchi ₹5,000 | "Nothing is transferable … − posted spend ₹5,000 − obligations ₹0 = ₹0", no Apply; the write path also rejected | PASS |
+| 3. Valid ₹1,000 | Preview 3,122 → 3,128 with ₹2,98,000 before and after; Apply saved K2 ₹29,000 / win-back ₹26,000, forecast 3,128 ("preview 3,128"); after a full reload of the same URL: ₹2,98,000, 3,128, one transfer checked against the 2026-12-14 ledger; visitor sandbox untouched | PASS |
+| Copilot Confirm across dates | Confirm while viewing End Nov refused (draft stayed pending); on 14 Dec it applied once; a repeat confirm added nothing; ₹2,98,000 allocated | PASS |
+
 Two Copilot issues found in this run were fixed and redeployed the same day: an answer given without a tool call had no evidence card (the card now falls back to the engine), and one answer proposed an invalid status ("Inactive"; statuses are now validated).
 
 **API failure handling (also tested live):**
@@ -446,7 +460,7 @@ Two Copilot issues found in this run were fixed and redeployed the same day: an 
 4. **Copilot:** it answers why, citing the same rule, with the engine's evidence card. Next unlocks when the answer arrives.
 5. **Task creation:** review the drafted task and press **Confirm** (or Dismiss). The task appears in **Tasks** and survives a refresh.
 6. **Updated analytics:** change Ranchi's entries to 240 and registrations to 70, then **Save**. The decision becomes SCALE and the forecast rises.
-7. **Scenario simulator:** try moving Ranchi's ₹5,000 (rejected: nothing transferable), then ₹10,000 from paid social to win-back (preview, Apply, refresh). Set sponsor funding to 0 or beds to 1,000 and watch the projection and its drivers.
+7. **Scenario simulator:** click **End Nov** and preview any transfer: preview only, no Apply. Back on **Pilot gate**, try moving Ranchi's ₹5,000 (rejected: nothing transferable), then ₹1,000 from paid social to win-back (preview, Apply, refresh). Use `?demo` for a disposable copy. Set sponsor funding to 0 or beds to 1,000 and watch the projection and its drivers.
 
 ## 14. Known limitations and future work
 
