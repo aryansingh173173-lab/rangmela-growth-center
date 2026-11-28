@@ -3,7 +3,7 @@
 // declarations, calls Gemini with the key held on the server, and returns the model's turn (text or tool calls).
 // The browser runs any requested tools on the shared engine and sends the results back in the next request.
 
-const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean); // separate free-tier quotas: on 429 the next model/key is tried // separate free-tier quotas: on 429 the next model is tried
+const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.8-flash', 'gemini-flash-latest'].filter(Boolean); // separate free-tier quotas: on 429 the next model/key is tried // separate free-tier quotas: on 429 the next model is tried
 const BUDGET_MS = 52000, PER_CALL_MS = 20000;
 
 const RULES = `You are the Growth Copilot inside "Rangmela Growth Center" for Rangmela '27 (a 3-day college fest in Kolkata, 26–28 Mar 2027, goal 3,000 verified attendees).
