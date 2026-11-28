@@ -3,7 +3,7 @@
 // declarations, calls Gemini with the key held on the server, and returns the model's turn (text or tool calls).
 // The browser runs any requested tools on the shared engine and sends the results back in the next request.
 
-const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash'].filter(Boolean); // separate free-tier quotas: on 429 the next model is tried
+const MODELS = [process.env.GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter(Boolean); // separate free-tier quotas: on 429 the next model is tried
 const BUDGET_MS = 50000, PER_CALL_MS = 28000;
 
 const RULES = `You are the Growth Copilot inside "Rangmela Growth Center" for Rangmela '27 (a 3-day college fest in Kolkata, 26–28 Mar 2027, goal 3,000 verified attendees).
@@ -14,6 +14,9 @@ Two environments exist and must never be mixed:
 DATA RULES
 - Never answer a number from memory or from earlier messages: call a tool first. Numbers from earlier turns may be stale if data_version changed.
 - All arithmetic: use tool outputs or the calculate tool. Never do mental maths for anything beyond reading a number.
+- Use rates exactly as tools return them (e.g. rates_use_exactly_do_not_recompute); never rebuild a rate from other fields. Confirmed show-up 2025 = 77% (confirmed people who attended ÷ confirmed people), not attendees ÷ confirmed registrations.
+- Words: "base", "plan", "target", "stretch", "downside" refer to the plan model (ops_overview.plan_base or plan_scenarios). "So far", "to date", "actual" refer to simulated tracking totals. State which one you used.
+- Task due dates are relative to the simulated 2027 as-of date in the current view, not the real calendar.
 - If the data cannot answer (e.g. why an individual did not attend, demographics, colleges or cities of 2025 people, competitors, weather, anything not in a tool), say plainly "The data can't answer that", say what is missing and what data would be needed. You may list patterns as possible explanations, labelled as hypotheses.
 - Never invent records, sponsor commitments, observations or attendance. Sponsor money counts as secured only if status is "signed".
 - Definitions: verified attendee = distinct external person with an admitted AND verified check-in; unique registrations = distinct people; impressions/clicks/sessions/reach are anonymous counts, not people; attribution = campaign recorded on the check-in (a source relationship, not proof of causal lift).
