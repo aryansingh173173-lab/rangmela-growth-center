@@ -157,9 +157,9 @@ The v5 figure "1,200 × 3 nights ÷ 2 = 1,800 guests" was wrong: every 2-night s
 |---|---:|
 | Kept 2025 channels (referrals 19k, college 31k, organic 14k, community 16k, ambassadors 42k) | 1,22,000 |
 | Paid social, retargeting only | 30,000 |
-| Past-visitor win-back | 25,000 |
-| GSec contingents | 40,000 |
-| Campus ambassadors (tour cities) | 21,000 |
+| Past-visitor win-back (SMS / WhatsApp waves + friend codes) | 25,000 |
+| GSec contingents (callers' phone costs, invitation letters, campus visits; GSecs are not paid) | 40,000 |
+| Campus ambassadors (kits + local travel; ambassadors get a certificate + free pass, no cash) | 21,000 |
 | City Tour, festival cash | 60,000 |
 | Creator reels | 0 |
 | **Festival cash** | **2,98,000** |
@@ -196,12 +196,25 @@ The thresholds come from slide 3. The ranges don't overlap, and a minimum sample
 
 | Measure | SCALE | CHANGE | STOP | Minimum sample |
 |---|---|---|---|---|
-| Win-back registration rate (14-day window) | ≥ 10% | 5% to < 10% | < 5% | ≥ 500 contacts with a closed window |
+| Win-back registration rate (closed 14-day cohorts) | ≥ 10% | 5% to < 10% | < 5% | ≥ 500 contacts in cohorts whose 14-day window has closed |
 | GSec | reply ≥ 30% AND group ≥ 8 | reply 15% to < 30%, or group < 8 | reply < 15% at week 4+ | ≥ 50 colleges, ≥ 3 weeks |
-| Ambassadors (per active ambassador per week) | ≥ 3 | 1 to < 3 | < 1 in each of the last 3 weeks | ≥ 2 weeks live |
-| City Tour city | entries ≥ 200 AND ≥ 25% register in 7 days | entries 100 to < 200, or registration < 25% | entries < 100 → cancel region | round held + 7 days |
-| Creator reels | ≥ 25 per reel | 10 to < 25 | < 10 | ≥ 2 reels live 7 days |
+| Ambassadors (per active ambassador per week) | ≥ 3 | 1 to < 3 | < 1 in each of the last 3 closed weeks | ≥ 2 closed weeks |
+| City Tour city | entries ≥ 200 AND ≥ 25% register in 7 days | entries 100 to 199, or entries ≥ 200 with < 25% registering | entries < 100 → cancel region | round held and its 7-day window closed |
+| Creator reels | ≥ 25 per reel | 10 to < 25 | < 10 | ≥ 2 reels whose 7-day window has closed |
 | Core channels | cost/registration ≤ 0.8× plan AND pace ≥ 100% | pace < 80% | cost/registration ≥ 1.8× plan | ≥ 30 registrations, ≥ 4 weeks |
+
+**One observability rule (`RG.ops.observedRows`, used by totals, tables, the pace chart, decisions, transfers and every Copilot tool).** A simulated record counts only once it is observable at the end of the selected day (IST). A weekly row's start date is not enough:
+- Weekly records count when the week closes (Sunday).
+- City Tour: entries count on the round day; the registrations they produce count when the 7-day window closes.
+- Win-back: contacts count when sent; their registrations count when the cohort's 14-day window closes. The numerator and denominator always come from the same closed cohorts (wave 1: 191 ÷ 2,400 = 8% → CHANGE; wave 2, sent 7 Dec, is excluded until 21 Dec).
+- While a window is open, the result fields are zeroed and shown as "pending", and the state is INSUFFICIENT DATA.
+
+| Selected date | Patna | Ranchi | Bhubaneswar |
+|---|---|---|---|
+| End of 30 Nov | 0 registrations · INSUFFICIENT DATA (round not held) | 0 · INSUFFICIENT DATA | INSUFFICIENT DATA |
+| 14 Dec (pilot gate) | **SCALE**: entries 231 ≥ 200 AND 26.8% ≥ 25% | **STOP**: entries 84 < 100 | **SCALE**: entries 214 ≥ 200 AND 26.6% ≥ 25% |
+
+**Structured evidence.** Every decision carries `{decision, observed, triggered_rule, rule_definition, context, source, as_of, observability}`. The triggered rule is the one that fired: Ranchi is STOP because "entries 84 < 100"; its 17.9% conversion is context, because the 25% line belongs to SCALE. The dashboard, campaign detail and Copilot all show this same object.
 
 **Forecast per campaign** = plan registrations × (1 + (performance index − 1) × signal weight) × show-up.
 - **Signal weight** = share of the campaign already run ÷ 30%, clamped to 0.25–1. This shrinks early noise toward the plan.
@@ -212,6 +225,8 @@ The total forecast follows the same overlap and bed-cap steps as the plan.
 **The ambassador plan sits in the CHANGE band.** The plan assumes about 1 registration per ambassador per week (12 per season). The slide-3 scale line (3 a week) is deliberately three times the plan, because adding ambassadors only pays off at that rate.
 
 ## 6. The application
+
+**Opening view.** Four separate numbers, never blended: the **3,000 commitment**, the **3,152 base plan** (model on saved assumptions), the **forecast at the selected date** (from simulated campaign data observable on that date; 3,122 at the 14 Dec gate) and **actual verified attendance** ("none yet": the fest is 26–28 Mar 2027).
 
 **Command center** answers seven questions:
 1. Are we on track for 3,000?
@@ -229,15 +244,22 @@ It also shows overdue and high-priority tasks, registration pace vs plan, the 20
 - registrations, confirmed and duplicates;
 - conversion rate and cost per registration;
 - plan, forecast and actual attendance (actual is n/a before the fest);
-- the decision, its reasons and the thresholds;
-- risks, dependencies, the experiment and sponsor status;
-- an **editable weekly table**, related tasks and campaign edits.
+- the engine's evidence block (decision, triggered rule, rule definition, observed values, context, source, as-of) and the thresholds;
+- the **budget balance**: allocation − posted spend − outstanding obligations = transferable (obligations are editable);
+- risks, dependencies, the experiment, and sponsor and barter status (signed or not);
+- an **editable weekly table** showing when each row becomes observable, related tasks and campaign edits.
 
 Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 
 **Scenario simulator.** Every assumption in §4 is editable, with presets for downside, base and stretch. It shows before → after, which assumption drove each change, and the three scenarios side by side.
-- **Reallocation:** you can evaluate moving budget between campaigns before applying it. Gains are estimated at 70% of the target campaign's efficiency (diminishing returns), and applying it needs confirmation.
+- **Safe budget transfers (`RG.ops.validateTransfer / previewTransfer / applyTransfer`).** Only the transferable balance can move: allocation − posted spend − outstanding obligations.
+  - Rejected with a reason and no Apply button: zero or negative amounts, the same campaign on both sides, amounts above the balance, targets that are finished, stopped or sponsor-funded. Example: Ranchi's ₹5,000 is fully spent at the gate, so "Nothing is transferable … = ₹0".
+  - The preview runs the same engine on a copy of the workspace. **Apply re-reads the saved workspace and re-validates** before saving, so a stale preview can't overspend.
+  - A valid transfer keeps total allocated cash unchanged (₹2,98,000). Example: ₹10,000 from paid social retargeting (₹16,500 transferable) to past-visitor win-back moves the forecast 3,122 → 3,188, and after Apply and a refresh the forecast equals the preview.
+  - New money buys registrations at 70% of the target's plan efficiency (diminishing returns, an assumption).
 - **Saving:** "Save as plan" also needs confirmation.
+- **City Tour funding** is shown in three labelled parts: ₹60k festival cash (inside the ₹3L), ₹2.4L sponsor cash and ₹1.8L mall barter. The plan *assumes* the last two for 12 cities; the simulation has *signed* ₹40k + ₹30k (Patna, Bhubaneswar), with Ranchi "verbal only". Only signed money counts as secured.
+- **Mobile (393 px):** Command, Campaigns, Simulator, Plan and Tasks fit the screen; wide tables scroll inside their own area.
 
 **Tasks.**
 - **Statuses:** To do, In progress, Blocked, Completed.
@@ -247,13 +269,13 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 
 **Data & verification (2025).** The live benchmark table (MATCH or DIFF), deduplication counts, the data dictionary, and downloads of the original .xlsx and the deduplicated records.
 
-**Start review.** A guided demo:
+**Start review.** A guided demo that completes at normal click speed:
 1. Historical data.
 2. Growth dashboard.
-3. Campaign diagnosis: opens the campaign currently at STOP, found dynamically, so not hard-coded to Ranchi.
-4. Copilot.
-5. Task creation.
-6. Updated analytics.
+3. Campaign diagnosis: opens the campaign currently at STOP (found dynamically, not hard-coded) with its evidence. **Close and continue** moves to the next step.
+4. Copilot: asks why. **Next is held** while the answer is pending.
+5. Task creation: the task draft can't be skipped. Next stays held until the draft exists and has been confirmed or dismissed. If the Copilot fails there is a **Retry** button and a **Draft from the rule (no AI)** fallback. Dismiss creates nothing; Confirm creates one task with owner and due date; a repeated confirm is ignored.
+6. Updated analytics: edit the weekly numbers and watch the decision and forecast change.
 
 **Reset demo workspace** (Tasks tab) restores the simulated 2027 scenario. It never touches 2025 data.
 
@@ -273,10 +295,10 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 |---|---|
 | View | `get_current_view` |
 | 2025 history | `hist_snapshot`, `hist_campaigns`, `hist_compare_dates`, `hist_daily_attendance` |
-| 2027 operations | `ops_overview`, `ops_campaigns` (decisions, thresholds, last week vs previous), `ops_reallocation` |
+| 2027 operations | `ops_overview`, `ops_campaigns` (structured evidence, budget balance, thresholds, last closed week vs previous), `preview_transfer` |
 | 2027 model | `plan_scenarios` (any assumption override; downside, base and stretch), `budget_breakdown`, `capacity` |
 | Tasks and maths | `list_tasks`, `calculate` |
-| Proposals | `propose_task`, `propose_campaign_update` |
+| Proposals | `propose_task` (owner and due date required), `propose_budget_transfer` (validated; rejected drafts get no card), `propose_campaign_update` (status, owner or plan only; budget changes must go through a transfer) |
 
 **Rules given to the model:**
 - Direct answer, then numbers with the working, source and as-of date, evidence vs assumption, recommended action and the rule behind it, and missing information.
@@ -284,12 +306,21 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 - Never invent records, sponsors or attendance.
 - Always label 2027 results as simulated.
 - Re-fetch numbers on follow-ups. Each tool result carries a `data_version`, so values never go stale after edits.
+- For a decision question, the first sentence names the decision and quotes `triggered_rule` verbatim. Thresholds of other states are context, never the cause. A decision is a recommendation; the campaign's status shows whether anyone acted on it.
+- Propose actions only when the user asks for one.
+
+**Grounding shown with every answer (not left to the model's wording).**
+- An **"Evidence from the engine"** card under the answer shows the decision, observed values, triggered rule, rule definition, source and as-of date, taken from the tool result. If the model answered from the headline pack without calling a campaign tool, the card is built from the engine directly for each campaign the question or answer names.
+- If the wording doesn't quote the engine's rule, an **"Engine decision"** line states it first, verbatim.
+- 2025 answers show the `hist_snapshot` evidence (for example 1,430 verified attendees by the end of 12 April 2025, original dataset).
+- Questions run one at a time; a question asked while another is pending is queued, never dropped. A failed request shows a **Retry** button.
 
 **Insight → action.**
 - Proposals appear as cards with title, campaign, owner, due date, priority, description, expected impact, supporting metric and completion criteria.
-- Nothing is written until **Confirm** is pressed.
-- A repeated confirm is ignored (`proposal_id` guard).
+- Nothing is written until **Confirm** is pressed. Dismiss writes nothing.
+- A repeated confirm is ignored (`proposal_id` and status guard).
 - Confirmed tasks appear in Tasks and persist after refresh.
+- A confirmed transfer is re-validated against the saved workspace before it is applied.
 
 ## 8. Architecture and setup
 
@@ -297,12 +328,18 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
 - **Back end:** Vercel serverless `api/chat.js` (Gemini) and `api/config.js` (public Supabase URL and anon key, plus whether the AI key exists).
 - **Database:** Supabase. The `workspaces` table holds one JSON document per visitor sandbox, with row-level security. The 2025 mirror tables are select-only (`schema.sql`).
 - **Run locally:** `GEMINI_API_KEY=… SUPABASE_URL=… SUPABASE_ANON_KEY=… node server.js` → http://localhost:3000. Without the Supabase variables it saves in the browser.
-- **Tests:** `node tests/run.mjs` (49 engine checks).
+- **Tests:**
+  - Engine: `node tests/run.mjs` (76 checks, no dependencies).
+  - Browser: `PORT=3123 node server.js` in one terminal, then `pip install playwright && python3 tests/ui.py` (41 checks; Gemini is mocked so the run is repeatable; set `CHROME=/path/to/chrome` to use an installed Chrome, `BASE=` for another URL).
 - **Deploy:** import the repo to Vercel with the root set to this folder, add the three environment variables, then run `schema.sql` in the Supabase SQL editor.
 
 ## 9. Test results (executed; nothing below is claimed without running it)
 
-**Engine (`node tests/run.mjs`): 49 passed, 0 failed.**
+**Engine (`node tests/run.mjs`): 76 passed, 0 failed** (28 Nov 2026).
+- **Release blocker 1, observability:** End Nov shows 0 Patna and 0 Ranchi registrations (INSUFFICIENT DATA); the 14 Dec gate gives Patna SCALE 231, Ranchi STOP 84, Bhubaneswar SCALE 214; 99 entries → STOP; 200 entries at 24% → CHANGE; 200 at 25% → SCALE once the window closes, INSUFFICIENT DATA while it is open (entries visible, registrations not counted); win-back uses one closed cohort (191 ÷ 2,400), wave 2 excluded until 21 Dec; the pace series uses the same rule.
+- **Release blocker 2, transfers:** Ranchi's ₹5,000 rejected ("Nothing is transferable"); zero, negative, same-campaign, above-balance (₹16,501 vs ₹16,500) and finished-target transfers rejected; a valid transfer keeps ₹2,98,000 allocated, and after apply + reload the forecast equals the preview.
+- **Release blocker 3, evidence:** Ranchi's triggered rule is exactly "entries 84 < 100" (no 25% in it), with source, observed values and as-of date.
+- **Regression:** stretch 4,119 at 1,200 beds and 3,869 at 1,000 beds; no sponsors 2,922; saved base 4,021 unique / 3,152 / ₹2,98,000; the opening view separates 3,000 / 3,152 / forecast / actual (null); City Tour funding ₹60k / ₹2.4L / ₹1.8L assumed vs ₹40k / ₹30k signed.
 - Five benchmark dates, final-day metrics and the 7-campaign table.
 - Target versions.
 - Credit netting.
@@ -320,11 +357,13 @@ Every save recomputes the decisions, forecast, rankings and the Copilot's data.
   - Editing performance flips decisions and moves the forecast.
   - Actual attendance is null before the fest.
 
-**Browser (headless Chrome against `server.js`, Gemini mocked to exercise the tool loop): 16 passed, 0 failed.**
-- **Dashboard:** answers the on-track question; the 2025 overview shows 2,050; Data tab shows 5 × MATCH; 14 Mar shows the ₹2.4L version and 0 attendees.
-- **Campaign edit:** Ranchi STOP → after editing to 240 entries and 70 registrations → SCALE in the detail and the table.
-- **Copilot:** the tool loop reads live data; the task card shows every field; Confirm creates exactly one task; a repeat confirm creates no duplicate; the task persists after reload.
-- **Other screens:** the simulator recalculates (beds 700 → bed cap); reallocation is evaluated; the guided review opens; there are no console errors besides blocked web fonts in the sandbox.
+**Browser (`python3 tests/ui.py`, headless Chrome against `server.js`, fresh browser contexts, Gemini mocked with a 1.2 s delay per turn): 41 passed, 0 failed** (28 Nov 2026).
+- **Opening view and dates:** commitment / base plan / forecast / actual shown separately; City Tour funding labelled; End Nov and gate values as above, read from the rendered tables.
+- **Transfers in the UI:** the Ranchi rejection shows the reason and no Apply button; same-campaign, zero and above-balance rejected; Apply + refresh gives the previewed forecast and ₹2,98,000 allocated.
+- **Six-step review at normal click speed:** all six steps complete; Close and continue advances; Next is held while the Copilot is pending and until the task draft is reviewed; Dismiss creates no task; Confirm creates one task (Kabir Sen, due 2026-12-17); a repeated confirm adds nothing; the task survives reload; editing Ranchi to 240 entries / 70 registrations flips it to SCALE.
+- **Copilot:** the suggested Ranchi question and the guided review cite the same rule ("entries 84 < 100") with the evidence card; 12 April 2025 returns 1,430 from `hist_snapshot`; an answer that omits the rule gets the engine rule line; an answer given without a tool call still shows the evidence; an invalid status is rejected; back-to-back questions are queued; a failed request shows Retry and keeps Next held.
+- **393 px:** Command, Campaigns, Simulator, Plan and Tasks fit (scrollWidth 393); every wide table sits in its own scroll area. Also checked at 768, 867, 1,024 and 1,280 px: nothing wider than the viewport.
+- No console errors.
 
 **Live deployment tests with real Gemini:** see §10.
 
@@ -351,6 +390,21 @@ Run on the deployed site with the real Gemini API, 27–28 Nov 2026. "Pass" mean
 | 16 | Unrelated (Kolkata weather) | "The data can't answer that" | PASS |
 | 17 | Multi-step across both datasets | First try: a fallback model used registrations to date and recomputed show-up as 82%. Fixed with exact rates and a base vs to-date rule. Retest: 4,021 × 0.893 × 0.77 = 2,765, 235 short of 3,000 | PASS after fix |
 | 18 | Refresh persistence | The confirmed task reloads from the Supabase workspace | PASS |
+
+**v3 release checks on the deployed site (28 Nov 2026, fresh browser storage, real Gemini):**
+
+| Check | Observed | Result |
+|---|---|---|
+| Fresh sandbox | New workspace (version 3) created and saved to Supabase | PASS |
+| Opening view | Commitment 3,000 · base plan 3,152 (stretch 4,119, downside 2,133) · forecast at 2026-12-14 3,122 · actual "none yet" | PASS |
+| End Nov / gate | 30 Nov: Patna and Ranchi 0 registrations, INSUFFICIENT DATA. 14 Dec: Patna SCALE 231, Ranchi STOP "entries 84 < 100", Bhubaneswar SCALE 214, win-back CHANGE 8% (191 ÷ 2,400) | PASS |
+| Transfers | Ranchi ₹5,000 rejected ("… = ₹0"); ₹10,000 paid social → win-back: forecast 3,122 → 3,188, ₹2,98,000 allocated before and after | PASS |
+| 2025 benchmarks | 14 Mar: 0 attendees, ₹1,89,575; 11 Apr: 0, ₹2,76,500; 12 Apr: 1,430; 20 Apr: 2,050, ₹2,74,000 | PASS |
+| Six-step review (clicked) | Next held while pending (steps 4 and 5) and until the draft was reviewed; step 4 answer opened with "City Tour · Ranchi (pilot) is STOP because entries 84 < 100" plus the evidence card; step 5 drafted a task for Kabir Sen due 2026-12-17; Confirm created 1 task, a repeat confirm none; step 6 edit flipped Ranchi to SCALE (forecast 3,122 → 3,263); the task was still there after reload | PASS |
+| Suggested question | "Why is City Tour · Ranchi (pilot) at STOP…" → same rule and evidence card | PASS |
+| 12 April 2025 | 1,430 verified attendees, `hist_snapshot` evidence | PASS |
+
+Two Copilot issues found in this run were fixed and redeployed the same day: an answer given without a tool call had no evidence card (the card now falls back to the engine), and one answer proposed an invalid status ("Inactive"; statuses are now validated).
 
 **API failure handling (also tested live):**
 - On a rate limit (429) the server tries the next model or key, and the browser retries once after 15 s.
@@ -387,12 +441,12 @@ Run on the deployed site with the real Gemini API, 27–28 Nov 2026. "Pass" mean
 ## 13. Demo walkthrough (about 5 minutes)
 
 1. Click **Start review**. Step 1 shows the 2025 Data tab: five benchmarks MATCH.
-2. **Command center:** forecast vs 3,000, the stretch gap, decisions, next actions, budget and beds.
-3. **Campaigns:** City Tour · Ranchi is **STOP** (84 entries < 100).
-4. Click **Ask Copilot why**. It calls `ops_campaigns` and explains with the numbers.
-5. Ask "Create a task for the owner". Review the card and press **Confirm**. The task appears in **Tasks**, and survives a refresh.
-6. Open Ranchi again and change its entries to 240 and registrations to 70, then **Save**. The decision becomes SCALE and the forecast rises. Ask the Copilot again: it re-fetches and answers with the new numbers.
-7. **Scenario simulator:** set sponsor funding to 0 or beds to 900 and watch the projection and its drivers.
+2. **Command center:** commitment 3,000, base plan 3,152, forecast at the selected date, actual "none yet"; decisions with their triggered rules, next actions, budget and beds. Click **End Nov**, then **Pilot gate**: the pilots move from INSUFFICIENT DATA to SCALE / STOP / SCALE.
+3. **Campaign diagnosis:** City Tour · Ranchi is **STOP** ("entries 84 < 100"), with its evidence and a ₹0 transferable balance. Press **Close and continue**.
+4. **Copilot:** it answers why, citing the same rule, with the engine's evidence card. Next unlocks when the answer arrives.
+5. **Task creation:** review the drafted task and press **Confirm** (or Dismiss). The task appears in **Tasks** and survives a refresh.
+6. **Updated analytics:** change Ranchi's entries to 240 and registrations to 70, then **Save**. The decision becomes SCALE and the forecast rises.
+7. **Scenario simulator:** try moving Ranchi's ₹5,000 (rejected: nothing transferable), then ₹10,000 from paid social to win-back (preview, Apply, refresh). Set sponsor funding to 0 or beds to 1,000 and watch the projection and its drivers.
 
 ## 14. Known limitations and future work
 
@@ -403,7 +457,8 @@ Run on the deployed site with the real Gemini API, 27–28 Nov 2026. "Pass" mean
   - It is a transparent heuristic: a plan index with shrinkage. It is not a fitted statistical model, and it has no confidence intervals.
   - The diminishing-returns factor (0.7) in reallocation is an assumption.
 - **Copilot:**
-  - The model can still word things imperfectly, but its numbers come from tools.
+  - The model can still word things imperfectly, but its numbers come from tools, and the decision rule and evidence shown under each answer come from the engine, not from the model's text.
+  - Obligations are entered by hand per campaign (simulated); there is no invoice or purchase-order feed.
   - **The Gemini free tier is the main risk.** On 28 Nov the daily quota for 2.5 Flash was used up by testing, so answers came from Flash-Lite, which words things slightly less precisely. Enabling billing on the AI Studio project, or adding keys from other projects, removes this.
   - When every model is exhausted the app shows a clear message.
 - **Future work:**
