@@ -200,7 +200,7 @@
     const lines = [
       { line: 'Kept 2025 channels (referrals, college partners, organic, community, ambassadors)', inr: H25.keep_spend, type: 'retained' },
       { line: 'Paid social, retargeting only', inr: A.retarget_inr, type: 'retained' },
-      { line: I.past.name, inr: A.past_inr, type: 'initiative' }, { line: I.gsec.name, inr: A.gsec_inr, type: 'initiative' }, { line: I.amb.name, inr: A.amb_inr, type: 'initiative' },
+      { line: I.past.name + ' (SMS / WhatsApp waves + friend codes)', inr: A.past_inr, type: 'initiative' }, { line: I.gsec.name + ' (calls, letters, campus visits; GSecs not paid)', inr: A.gsec_inr, type: 'initiative' }, { line: I.amb.name + ' (kits + local travel; no cash to ambassadors)', inr: A.amb_inr, type: 'initiative' },
       { line: I.tour.name + ' (festival cash)', inr: A.tour_festival_cash, type: 'initiative' }, { line: I.reels.name, inr: A.reels_inr, type: 'initiative' },
     ];
     const cash = lines.reduce((a, l) => a + l.inr, 0);
@@ -231,39 +231,42 @@
   const EVENT27 = { name: "Rangmela '27", city: 'Kolkata', starts: '2027-03-26', ends: '2027-03-28', campaign_start: '2026-11-01' };
   const KPI = {
     cpr: { label: 'cost per registration vs plan', unit: '₹/registration' },
-    reg_rate: { label: 'registration rate of contacted past visitors (14-day window)', unit: '%' },
+    reg_rate: { label: 'registration rate of a closed 14-day contact cohort', unit: '%' },
     gsec: { label: 'GSec reply rate and group size', unit: '%' },
     per_amb: { label: 'registrations per active ambassador per week', unit: '/week' },
     tour_city: { label: 'round entries and % who register within 7 days', unit: 'entries' },
     per_reel: { label: 'tracked registrations per reel after 7 days', unit: '/reel' },
   };
   const THRESHOLDS = {
-    reg_rate: { scale: '≥ 10%', change: '5% to < 10%', stop: '< 5%', min_sample: '≥ 500 contacts whose 14-day window has closed', window: '14 days after each wave' },
-    gsec: { scale: 'reply rate ≥ 30% AND average group ≥ 8', change: 'reply 15% to < 30%, or group < 8', stop: 'reply < 15% at week 4 or later', min_sample: '≥ 50 colleges contacted, ≥ 3 weeks since first contact', window: 'reply after 2 follow-ups' },
-    per_amb: { scale: '≥ 3 per ambassador per week (last 3 weeks)', change: '1 to < 3', stop: '< 1 in each of the last 3 weeks → replace', min_sample: '≥ 2 weeks live', window: 'rolling 3 weeks' },
-    tour_city: { scale: 'entries ≥ 200 AND ≥ 25% register within 7 days', change: 'entries 100 to < 200, or registration < 25%', stop: 'entries < 100 → cancel that region', min_sample: 'round held and 7 days elapsed', window: '7 days after the round' },
-    per_reel: { scale: '≥ 25 per reel', change: '10 to < 25', stop: '< 10 per reel', min_sample: '≥ 2 reels live for 7 days', window: '7 days after each reel' },
-    cpr: { scale: 'cost per registration ≤ 0.8× plan AND pace ≥ 100% of plan', change: 'pace < 80% of plan', stop: 'cost per registration ≥ 1.8× plan', min_sample: '≥ 30 registrations and ≥ 4 weeks live', window: 'cumulative' },
+    reg_rate: { scale: 'registration rate ≥ 10%', change: 'registration rate 5% to < 10%', stop: 'registration rate < 5%', min_sample: '≥ 500 contacts in cohorts whose 14-day window has closed', window: '14 days after each wave; numerator and denominator from the same closed cohorts' },
+    gsec: { scale: 'reply rate ≥ 30% AND average group ≥ 8', change: 'reply 15% to < 30%, or group < 8', stop: 'reply < 15% at week 4 or later', min_sample: '≥ 50 colleges contacted, ≥ 3 weeks since first contact', window: 'weekly, after the week closes' },
+    per_amb: { scale: '≥ 3 per active ambassador per week (last 3 closed weeks)', change: '1 to < 3', stop: '< 1 in each of the last 3 closed weeks → replace', min_sample: '≥ 2 closed weeks', window: 'rolling 3 closed weeks' },
+    tour_city: { scale: 'entries ≥ 200 AND ≥ 25% register within 7 days', change: 'entries 100 to 199, or entries ≥ 200 with < 25% registering', stop: 'entries < 100 → cancel that region', min_sample: 'round held and its 7-day window closed', window: '7 days after the round' },
+    per_reel: { scale: '≥ 25 per reel', change: '10 to < 25', stop: '< 10 per reel', min_sample: '≥ 2 reels whose 7-day window has closed', window: '7 days after each reel' },
+    cpr: { scale: 'cost per registration ≤ 0.8× plan AND pace ≥ 100% of plan', change: 'pace < 80% of plan', stop: 'cost per registration ≥ 1.8× plan', min_sample: '≥ 30 registrations and ≥ 4 weeks live', window: 'closed weeks, cumulative' },
   };
+  const OBS_RULE = 'A simulated record counts only after it is observable at the end of the selected day (IST): weekly records when the week closes (Sunday); City Tour entries on the round day and its registrations when the 7-day window closes; win-back contacts when sent and their registrations when the 14-day cohort closes.';
 
   function opsSeed() {
     // Deterministic simulated operations from 1 Nov to 14 Dec 2026. Clearly labelled: SIMULATED, not observed data.
     const B = planModel(PRESETS.base);
-    const camp = (o) => ({ status: 'active', budget_inr: 0, ...o });
+    const camp = (o) => ({ status: 'active', budget_inr: 0, obligations_inr: 0, ...o });
+    const city = (id, nm, rd, sponsorStatus, barterStatus) => camp({ id, name: `City Tour · ${nm} (pilot)`, initiative: 'tour', kpi: 'tour_city', owner: 'Kabir Sen', objective: 'Qualifier round in a mall; winners go to finals', audience: `${nm} college students`, budget_inr: 5000, start: rd, end: addDays(rd, 1), round_date: rd, plan_regs: 50, show: 0.8,
+      sponsor: { name: `${nm} city sponsor`, status: sponsorStatus, cash: 20000 }, barter: { name: `${nm} mall (venue + stage)`, status: barterStatus, value: 15000 }, risks: 'Empty venue', dependencies: 'Mall barter', experiment: 'Pilot city' });
     const campaigns = [
-      camp({ id: 'K1', name: 'Kolkata core channels (kept from 2025)', initiative: 'core', kpi: 'cpr', owner: 'Meera Iyer', objective: 'Repeat the five cheapest 2025 channels in Kolkata', audience: 'Kolkata college students', budget_inr: 122000, start: '2026-11-01', end: '2027-03-25', plan_regs: B.core.kept_registrations, show: 0.779,
+      camp({ id: 'K1', name: 'Kolkata core channels (kept from 2025)', initiative: 'core', kpi: 'cpr', owner: 'Meera Iyer', objective: 'Repeat the five cheapest 2025 channels in Kolkata', audience: 'Kolkata college students', budget_inr: 122000, obligations_inr: 8000, start: '2026-11-01', end: '2027-03-25', plan_regs: B.core.kept_registrations, show: 0.779,
         schedule: [['2026-11-01', 0], ['2026-12-31', 0.12], ['2027-02-14', 0.40], ['2027-03-25', 1]], risks: 'New city: 2025 rates may not transfer', dependencies: 'College partner MoUs', experiment: 'Bring-a-friend code vs none' }),
       camp({ id: 'K2', name: 'Paid social, retargeting only', initiative: 'core', kpi: 'cpr', owner: 'Arjun Verma', objective: 'Retarget site visitors; no cold ads', audience: 'People who visited the site', budget_inr: 30000, start: '2026-11-15', end: '2027-03-25', plan_regs: B.core.retarget_registrations, show: 0.5,
         schedule: [['2026-11-15', 0], ['2027-01-15', 0.2], ['2027-03-25', 1]], risks: '2025: ₹274 per attendee, 50% show-up', dependencies: 'Pixel on registration page', experiment: 'Retarget 7-day vs 30-day visitors' }),
       camp({ id: 'W1', name: 'Past-visitor win-back', initiative: 'past', kpi: 'reg_rate', owner: 'Rahul Ranwa', objective: 'Re-invite past visitors with a friend code', audience: '7,000 past visitors (5 years)', budget_inr: 25000, start: '2026-11-15', end: '2027-03-10', plan_regs: B.ideas.past.regs, show: 0.76, plan_kpi: 0.09,
         schedule: [['2026-11-15', 0], ['2026-12-01', 0.33], ['2027-01-20', 0.66], ['2027-03-10', 1]], risks: 'Older years have graduated', dependencies: 'Clean contact list by 10 Nov', experiment: 'A/B message on first 1,000 contacts' }),
-      camp({ id: 'G1', name: 'GSec college contingents', initiative: 'gsec', kpi: 'gsec', owner: 'Dev Malhotra', objective: 'Official invites; each college sends a group of 8+', audience: '400 hostel colleges, 6 states', budget_inr: 40000, start: '2026-11-15', end: '2027-02-28', plan_regs: B.ideas.gsec.regs, show: 0.86, plan_kpi: 0.25,
+      camp({ id: 'G1', name: 'GSec college contingents', initiative: 'gsec', kpi: 'gsec', owner: 'Dev Malhotra', objective: 'Official invites; each college sends a group of 8+', audience: '400 hostel colleges, 6 states', budget_inr: 40000, obligations_inr: 3000, start: '2026-11-15', end: '2027-02-28', plan_regs: B.ideas.gsec.regs, show: 0.86, plan_kpi: 0.25,
         schedule: [['2026-11-15', 0], ['2026-12-31', 0.2], ['2027-02-28', 1]], risks: 'GSec agrees, students do not travel', dependencies: 'Free beds confirmed', experiment: 'Letter vs letter + call, first 50 colleges' }),
-      camp({ id: 'A1', name: 'Campus ambassadors (tour cities)', initiative: 'amb', kpi: 'per_amb', owner: 'Meera Iyer', objective: 'Peer push + pass sales in every target college', audience: '42 ambassadors in 12 cities', budget_inr: 21000, start: '2026-11-23', end: '2027-03-20', plan_regs: B.ideas.amb.regs, show: 0.75, plan_kpi: 1,
+      camp({ id: 'A1', name: 'Campus ambassadors (tour cities)', initiative: 'amb', kpi: 'per_amb', owner: 'Meera Iyer', objective: 'Peer push + pass sales in every target college', audience: '42 ambassadors in 12 cities', budget_inr: 21000, obligations_inr: 6000, start: '2026-11-23', end: '2027-03-20', plan_regs: B.ideas.amb.regs, show: 0.75, plan_kpi: 1,
         schedule: [['2026-11-23', 0], ['2027-03-20', 1]], risks: 'Most go quiet after week 2', dependencies: 'Recruited by 30 Nov', experiment: 'Weekly leaderboard, one code each' }),
-      camp({ id: 'T-PAT', name: 'City Tour · Patna (pilot)', initiative: 'tour', kpi: 'tour_city', owner: 'Kabir Sen', objective: 'Qualifier round in a mall; winners go to finals', audience: 'Patna college students', budget_inr: 5000, start: '2026-12-05', end: '2026-12-06', round_date: '2026-12-05', plan_regs: 50, show: 0.8, sponsor: { name: 'Patna city sponsor', status: 'signed', cash: 20000 }, risks: 'Empty venue', dependencies: 'Mall barter', experiment: 'Pilot city' }),
-      camp({ id: 'T-RAN', name: 'City Tour · Ranchi (pilot)', initiative: 'tour', kpi: 'tour_city', owner: 'Kabir Sen', objective: 'Qualifier round in a mall; winners go to finals', audience: 'Ranchi college students', budget_inr: 5000, start: '2026-12-06', end: '2026-12-07', round_date: '2026-12-06', plan_regs: 50, show: 0.8, sponsor: { name: 'Ranchi city sponsor', status: 'verbal only', cash: 20000 }, risks: 'Empty venue', dependencies: 'Mall barter', experiment: 'Pilot city' }),
-      camp({ id: 'T-BBS', name: 'City Tour · Bhubaneswar (pilot)', initiative: 'tour', kpi: 'tour_city', owner: 'Kabir Sen', objective: 'Qualifier round in a mall; winners go to finals', audience: 'Bhubaneswar college students', budget_inr: 5000, start: '2026-12-07', end: '2026-12-08', round_date: '2026-12-07', plan_regs: 50, show: 0.8, sponsor: { name: 'Bhubaneswar city sponsor', status: 'signed', cash: 20000 }, risks: 'Empty venue', dependencies: 'Mall barter', experiment: 'Pilot city' }),
+      city('T-PAT', 'Patna', '2026-12-05', 'signed', 'signed'),
+      city('T-RAN', 'Ranchi', '2026-12-06', 'verbal only', 'verbal only'),
+      city('T-BBS', 'Bhubaneswar', '2026-12-07', 'signed', 'signed'),
       camp({ id: 'T-REST', name: 'City Tour · other 9 cities', initiative: 'tour', kpi: 'tour_city', owner: 'Kabir Sen', objective: 'Run only if the pilot clears its gate', audience: '9 more cities', budget_inr: 45000, start: '2026-12-19', end: '2027-01-10', plan_regs: 450, show: 0.8, status: 'planned', risks: 'Sponsors not yet signed', dependencies: 'Pilot gate 14 Dec', experiment: 'Scale decision' }),
       camp({ id: 'R1', name: 'Sponsor-funded creator reels', initiative: 'reels', kpi: 'per_reel', owner: 'Ananya Ghosh', objective: 'Local creators feature the fest + a sponsor', audience: '15 local creators', budget_inr: 0, start: '2027-02-20', end: '2027-03-25', plan_regs: B.ideas.reels.regs, show: 0.5, plan_kpi: 23.3, status: 'planned', risks: 'Views without visits', dependencies: 'Sponsor per reel (~₹10k)', experiment: 'One tracked link per reel' }),
     ];
@@ -275,13 +278,14 @@
     [[1500, 12, 0], [1800, 18, 1], [2000, 24, 2], [2200, 30, 2], [2500, 34, 3], [2800, 41, 3]].forEach(([s, r, d], i) => add('K1', weeks[i], s, r, d, Math.round(r * 0.89), null));
     // K2 retargeting: expensive
     [[0, 0, 0], [0, 0, 0], [3000, 5, 1], [3500, 6, 1], [3500, 5, 1], [3500, 6, 2]].forEach(([s, r, d], i) => add('K2', weeks[i], s, r, d, Math.round(r * 0.8), null));
-    // W1 win-back: wave 1 of 2,400 contacts on 16 Nov; units = contacts sent, regs over following weeks
-    add('W1', '2026-11-16', 9000, 96, 8, 88, 2400, null); add('W1', '2026-11-23', 1000, 74, 6, 66, 0, null); add('W1', '2026-11-30', 500, 21, 2, 19, 0, null); add('W1', '2026-12-07', 2500, 18, 1, 16, 600, null);
+    // W1 win-back cohorts: units = contacts sent on sent_on; registrations = that cohort's registrations within 14 days
+    add('W1', '2026-11-16', 10500, 191, 16, 173, 2400, null, { sent_on: '2026-11-16' });
+    add('W1', '2026-12-07', 2500, 52, 4, 47, 600, null, { sent_on: '2026-12-07' });
     // G1 GSec: units = colleges contacted, units2 = colleges replied, extra.students = students committed
     add('G1', '2026-11-16', 6000, 0, 0, 0, 60, 6, { students: 40 }); add('G1', '2026-11-23', 5000, 22, 2, 20, 50, 13, { students: 96 }); add('G1', '2026-11-30', 4000, 41, 3, 38, 40, 12, { students: 90 }); add('G1', '2026-12-07', 4000, 38, 3, 35, 30, 9, { students: 70 });
     // A1 ambassadors: units = active ambassadors that week
     add('A1', '2026-11-23', 4000, 30, 3, 26, 38, null); add('A1', '2026-11-30', 2000, 48, 4, 43, 40, null); add('A1', '2026-12-07', 2000, 40, 4, 36, 33, null);
-    // City Tour pilots: units = entries, regs = registered within 7 days
+    // City Tour pilots: units = entries on the round day, registrations = registered within 7 days of the round
     add('T-PAT', '2026-11-30', 5000, 62, 4, 55, 231, null, { round_date: '2026-12-05' });
     add('T-RAN', '2026-11-30', 5000, 15, 1, 13, 84, null, { round_date: '2026-12-06' });
     add('T-BBS', '2026-12-07', 5000, 57, 5, 50, 214, null, { round_date: '2026-12-07' });
@@ -291,8 +295,8 @@
       { id: 'TK-3', title: 'Recruit 6 replacement ambassadors', owner: 'Meera Iyer', due: '2026-12-18', status: 'todo', priority: 'medium', campaign_id: 'A1', description: 'Active ambassadors fell from 40 to 33.', expected_impact: 'Back to 40 active', supporting_metric: 'Active ambassadors', completion_criteria: '40 active in the leaderboard', source: 'seed' },
       { id: 'TK-4', title: 'Sign reel sponsors for February', owner: 'Ananya Ghosh', due: '2027-01-31', status: 'todo', priority: 'medium', campaign_id: 'R1', description: 'Need ~₹10k per reel from sponsors.', expected_impact: 'Funds 15 reels at ₹0 cash', supporting_metric: 'Sponsors signed', completion_criteria: '15 reels funded', source: 'seed' },
     ];
-    return { version: 2, simulated: true, label: 'SIMULATED operational data (1 Nov – 14 Dec 2026) for demonstration. Not observed results.', asOf: '2026-12-14', updated_at: new Date().toISOString(),
-      assumptions: { ...PRESETS.base }, campaigns, weekly: W, tasks, activity: [{ id: 'L0', at: new Date().toISOString(), kind: 'workspace created', detail: 'Simulated 2027 scenario loaded' }], proposals: {} };
+    return { version: 3, simulated: true, label: 'SIMULATED operational data (1 Nov – 14 Dec 2026) for demonstration. Not observed results.', asOf: '2026-12-14', updated_at: new Date().toISOString(),
+      assumptions: { ...PRESETS.base }, campaigns, weekly: W, tasks, activity: [{ id: 'L0', at: new Date().toISOString(), kind: 'workspace created', detail: 'Simulated 2027 scenario loaded' }], proposals: {}, transfers: [] };
   }
 
   function interp(points, date) {
@@ -301,26 +305,54 @@
     return null;
   }
 
+  /** The single observability rule. Activity (spend, contacts, entries) and results (registrations) can become visible on different dates. */
+  function observability(row, c) {
+    if (c && c.kpi === 'tour_city') { const rd = row.round_date || c.round_date || row.week; return { activity_on: rd, result_on: addDays(rd, 7) }; }
+    if (c && c.kpi === 'reg_rate') { const sent = row.sent_on || row.week; return { activity_on: sent, result_on: addDays(sent, 14) }; }
+    const end = addDays(row.week, 6); return { activity_on: end, result_on: end };
+  }
+  /** Rows as they were observable at end of `asOf`; result fields are zeroed (and flagged) while their window is still open. */
+  function observedRows(WS, asOf) {
+    const byId = Object.fromEntries(WS.campaigns.map(c => [c.id, c])); const out = [];
+    for (const w of WS.weekly) {
+      const c = byId[w.campaign_id]; const o = observability(w, c);
+      if (o.activity_on > asOf) continue;
+      const pending = o.result_on > asOf;
+      out.push({ ...w, activity_on: o.activity_on, result_on: o.result_on, results_pending: pending, registrations: pending ? 0 : +w.registrations || 0, duplicates: pending ? 0 : +w.duplicates || 0, confirmed: pending ? 0 : +w.confirmed || 0, pending_registrations: pending ? +w.registrations || 0 : 0 });
+    }
+    return out;
+  }
+  function balanceOf(c, rows) {
+    const posted = rows.filter(r => r.campaign_id === c.id).reduce((a, r) => a + (+r.spend_inr || 0), 0);
+    const alloc = +c.budget_inr || 0, oblig = +c.obligations_inr || 0;
+    return { allocation: alloc, posted_spend: posted, obligations: oblig, transferable: Math.max(0, alloc - posted - oblig) };
+  }
+
   function opsCompute(WS, asOfIn) {
     const asOf = asOfIn || WS.asOf; const P = planModel(WS.assumptions);
-    const rows = WS.weekly.filter(w => addDays(w.week, 6) <= asOf || w.week <= asOf).map(w => ({ ...w, complete: addDays(w.week, 6) <= asOf }));
+    const rows = observedRows(WS, asOf);
     const out = [];
     for (const c of WS.campaigns) {
       const R = rows.filter(r => r.campaign_id === c.id).sort((a, b) => a.week.localeCompare(b.week));
       const s = k => R.reduce((a, r) => a + (+r[k] || 0), 0);
-      const x = { c, id: c.id, name: c.name, initiative: c.initiative, owner: c.owner, status: c.status, budget_inr: +c.budget_inr || 0, spend: s('spend_inr'), registrations: s('registrations'), duplicates: s('duplicates'), confirmed: s('confirmed'), weeks: R };
+      const x = { c, id: c.id, name: c.name, initiative: c.initiative, owner: c.owner, status: c.status, budget_inr: +c.budget_inr || 0, spend: s('spend_inr'), registrations: s('registrations'), duplicates: s('duplicates'), confirmed: s('confirmed'), pending_registrations: s('pending_registrations'), weeks: R };
+      x.balance = balanceOf(c, rows);
       x.unique_registrations = x.registrations - x.duplicates; x.cpr = div(x.spend, x.registrations); x.confirm_rate = div(x.confirmed, x.registrations);
       x.plan_regs = +c.plan_regs || 0; x.plan_att = Math.round(x.plan_regs * c.show); x.plan_cpr = div(x.budget_inr, x.plan_regs);
-      x.last_week = R[R.length - 1] || null; x.prev_week = R[R.length - 2] || null;
+      const closedR = R.filter(r => !r.results_pending);
+      x.last_week = closedR[closedR.length - 1] || null; x.prev_week = closedR[closedR.length - 2] || null;
       const started = c.start <= asOf && c.status !== 'planned';
       const d = decide(c, x, R, asOf, started);
-      x.decision = d.call; x.reasons = d.reasons; x.kpi = d.kpi; x.kpi_label = KPI[c.kpi]?.label; x.thresholds = THRESHOLDS[c.kpi]; x.index = d.index;
+      x.decision = d.call; x.kpi = d.kpi; x.kpi_label = KPI[c.kpi]?.label; x.thresholds = THRESHOLDS[c.kpi]; x.index = d.index;
+      x.reasons = [d.rule].concat(d.context || []);
+      x.evidence = { campaign_id: c.id, campaign: c.name, decision: d.call, observed: d.observed || {}, triggered_rule: d.rule, rule_definition: d.call === 'INSUFFICIENT DATA' ? THRESHOLDS[c.kpi]?.min_sample : (THRESHOLDS[c.kpi] || {})[{ SCALE: 'scale', CHANGE: 'change', STOP: 'stop' }[d.call]] || 'no rule triggered',
+        context: d.context || [], source: `SIMULATED 2027 campaign records for ${c.id}${d.source ? ': ' + d.source : ''}`, as_of: asOf, observability: OBS_RULE };
       // forecast: plan × performance index when there is enough data, else plan (labelled)
       // shrink early signals toward plan: weight = share of the campaign already run ÷ 30% (min 0.25, max 1)
       const share = c.initiative === 'tour' ? 1 : (expectedShare(c, asOf) || 0); x.signal_weight = r3(clamp(share / 0.3, 0.25, 1));
       if (d.index != null) { const idx = 1 + (clamp(d.index, 0.2, 1.6) - 1) * x.signal_weight; x.forecast_regs = Math.round(x.plan_regs * idx); x.forecast_basis = `plan ${x.plan_regs} × (1 + (index ${r3(d.index)} − 1) × weight ${x.signal_weight})`; }
-      else { x.forecast_regs = x.plan_regs; x.forecast_basis = 'plan value (not enough data yet)'; }
-      if (d.call === 'STOP' && c.initiative === 'tour') { x.forecast_regs = x.registrations; x.forecast_basis = 'region stopped: registrations so far only'; }
+      else { x.forecast_regs = x.plan_regs; x.forecast_basis = 'plan value (not enough observable data yet)'; }
+      if (d.call === 'STOP' && c.initiative === 'tour') { x.forecast_regs = x.registrations; x.forecast_basis = 'region stopped: observed registrations only'; }
       x.forecast_att = Math.round(x.forecast_regs * c.show);
       out.push(x);
     }
@@ -340,18 +372,36 @@
     const forecast = coreAtt + ideaAtt - overlapAtt - capCut;
     const regsToDate = sum(out, 'registrations'), dupsToDate = sum(out, 'duplicates'), uniqueToDate = regsToDate - dupsToDate, confirmedToDate = sum(out, 'confirmed');
     const expectedToDate = Math.round(out.reduce((a, x) => a + (x.c.status === 'planned' ? 0 : x.plan_regs * (expectedShare(x.c, asOf) ?? 0)), 0));
-    const spend = sum(out, 'spend'), committed = P.budget.festival_cash;
-    const alerts = out.filter(x => ['STOP', 'CHANGE'].includes(x.decision)).map(x => ({ campaign_id: x.id, campaign: x.name, decision: x.decision, why: x.reasons.join('; '), owner: x.owner }));
+    const spend = sum(out, 'spend'), committed = P.budget.festival_cash, allocated = sum(out, 'budget_inr');
+    const alerts = out.filter(x => ['STOP', 'CHANGE'].includes(x.decision)).map(x => ({ campaign_id: x.id, campaign: x.name, decision: x.decision, triggered_rule: x.evidence.triggered_rule, owner: x.owner, transferable_inr: x.balance.transferable }));
     const overdue = (WS.tasks || []).filter(t => t.status !== 'done' && t.due && t.due < asOf);
-    return { env: 'ops2027', simulated: true, asOf, plan: P, list: out,
-      totals: { registrations_gross: regsToDate, duplicate_registrations: dupsToDate, unique_registrations: uniqueToDate, confirmed: confirmedToDate, expected_gross_by_now: expectedToDate, pace_vs_plan: div(regsToDate, expectedToDate),
+    const stretch = planModel({ ...PRESETS.stretch, ...pick(A, ['beds_per_night', 'stay_two_nights', 'stay_fri_only', 'stay_sat_only', 'bed_use', 'outstation_share']) }).funnel.projected_attendees;
+    // City Tour funding: what the plan assumes vs what is signed in the simulation (only signed counts as secured)
+    const fullCities = Math.round(A.tour_cities * clamp(A.tour_sponsor_secured, 0, 1));
+    const tourCamps = WS.campaigns.filter(c => c.sponsor || c.barter);
+    const funding = { festival_cash: A.tour_festival_cash, sponsor_cash_assumed: fullCities * 20000, mall_barter_assumed: fullCities * 15000, cities_assumed: fullCities,
+      sponsor_cash_signed: tourCamps.filter(c => c.sponsor && c.sponsor.status === 'signed').reduce((a, c) => a + (+c.sponsor.cash || 0), 0),
+      mall_barter_signed: tourCamps.filter(c => c.barter && c.barter.status === 'signed').reduce((a, c) => a + (+c.barter.value || 0), 0),
+      cities_signed: tourCamps.filter(c => c.sponsor && c.sponsor.status === 'signed').map(c => c.name.replace('City Tour · ', '').replace(' (pilot)', '')),
+      not_signed: tourCamps.filter(c => (c.sponsor && c.sponsor.status !== 'signed') || (c.barter && c.barter.status !== 'signed')).map(c => `${c.name.replace('City Tour · ', '').replace(' (pilot)', '')}: sponsor ${c.sponsor ? c.sponsor.status : '–'}, barter ${c.barter ? c.barter.status : '–'}`) };
+    const transfer_sources = out.filter(x => x.balance.transferable > 0).map(x => ({ id: x.id, name: x.name, decision: x.decision, transferable_inr: x.balance.transferable })).sort((a, b) => b.transferable_inr - a.transferable_inr);
+    const transfer_targets = out.filter(x => x.plan_cpr && x.c.status !== 'stopped' && !(x.c.end && x.c.end < asOf) && ['SCALE', 'MONITOR'].includes(x.decision)).map(x => ({ id: x.id, name: x.name, decision: x.decision, plan_cost_per_registration: rnd(x.plan_cpr), show_up: x.c.show })).sort((a, b) => a.plan_cost_per_registration / a.show_up - b.plan_cost_per_registration / b.show_up);
+    return { env: 'ops2027', simulated: true, asOf, plan: P, list: out, observability_rule: OBS_RULE,
+      headline: { commitment: 3000, base_plan: P.funnel.projected_attendees, forecast_at_date: forecast, forecast_date: asOf, actual_attendees: null, actual_note: 'No attendance exists before the fest (26–28 Mar 2027).', stretch, downside: planModel({ ...PRESETS.downside, ...pick(A, ['beds_per_night', 'stay_two_nights', 'stay_fri_only', 'stay_sat_only', 'bed_use', 'outstation_share']) }).funnel.projected_attendees },
+      totals: { registrations_gross: regsToDate, duplicate_registrations: dupsToDate, unique_registrations: uniqueToDate, confirmed: confirmedToDate, pending_registrations_window_open: sum(out, 'pending_registrations'), expected_gross_by_now: expectedToDate, pace_vs_plan: div(regsToDate, expectedToDate),
         spend_to_date: spend, cost_per_registration: div(spend, uniqueToDate), actual_attendees: null, actual_note: 'Fest is 26–28 Mar 2027: no attendance exists yet.' },
       forecast: { core_attendees: coreAtt, idea_attendees: ideaAtt, overlap: -overlapAtt, outstation: outst, capacity_cut: -capCut, projected_attendees: forecast,
-        committed_target: 3000, stretch_target: planModel({ ...PRESETS.stretch, ...pick(A, ['beds_per_night', 'stay_two_nights', 'stay_fri_only', 'stay_sat_only', 'bed_use', 'outstation_share']) }).funnel.projected_attendees,
-        gap_to_commit: forecast - 3000, cost_per_projected_attendee: div(committed, forecast), method: 'Σ campaign forecasts (plan × performance index, or plan if not enough data) + kept walk-ins − overlap − bed cap' },
-      budget: { festival_cash_planned: committed, limit: A.budget_limit, spent: spend, remaining_vs_limit: A.budget_limit - spend, committed_not_spent: committed - spend, contingency: A.budget_limit - committed,
+        committed_target: 3000, base_plan: P.funnel.projected_attendees, stretch_target: stretch,
+        gap_to_commit: forecast - 3000, cash_per_projected_attendee: div(committed, forecast), method: 'Σ campaign forecasts (plan × performance index from observable data, or plan if not enough data) + kept walk-ins − overlap − bed cap' },
+      budget: { festival_cash_planned: committed, allocated, limit: A.budget_limit, spent: spend, obligations: sum(out.map(x => x.balance), 'obligations'), transferable: sum(out.map(x => x.balance), 'transferable'), remaining_vs_limit: A.budget_limit - spend, committed_not_spent: committed - spend, contingency: A.budget_limit - committed,
         sponsor: WS.campaigns.filter(c => c.sponsor).map(c => ({ campaign: c.name, status: c.sponsor.status, cash: c.sponsor.cash, counted_as_secured: c.sponsor.status === 'signed' })) },
-      alerts, overdue_tasks: overdue.map(t => ({ id: t.id, title: t.title, owner: t.owner, due: t.due, status: t.status })) };
+      funding, transfer_sources, transfer_targets, alerts, overdue_tasks: overdue.map(t => ({ id: t.id, title: t.title, owner: t.owner, due: t.due, status: t.status })) };
+  }
+  /** Weekly cumulative observed registrations vs plan pace, using the same observability rule. */
+  function opsSeries(WS, asOf) {
+    const pts = []; for (let d = '2026-11-08'; d < asOf; d = addDays(d, 7)) pts.push(d); pts.push(asOf);
+    return pts.map(d => { const rows = observedRows(WS, d); return { date: d, observed: rows.reduce((a, r) => a + r.registrations, 0),
+      plan: Math.round(WS.campaigns.reduce((a, c) => a + (c.status === 'planned' ? 0 : (+c.plan_regs || 0) * (expectedShare(c, d) || 0)), 0)) }; });
   }
   const pick = (o, ks) => Object.fromEntries(ks.filter(k => k in o).map(k => [k, o[k]]));
   function expectedShare(c, asOf) {
@@ -359,62 +409,107 @@
     if (c.schedule) return interp(c.schedule, asOf);
     return interp([[c.start, 0], [c.end, 1]], asOf);
   }
+  const ins = (rule, context, observed) => ({ call: 'INSUFFICIENT DATA', rule, context: context || [], observed: observed || {}, kpi: null, index: null });
   function decide(c, x, R, asOf, started) {
-    const T = THRESHOLDS[c.kpi];
-    if (!started) return { call: 'INSUFFICIENT DATA', reasons: [`not started (starts ${c.start})`], kpi: null, index: null };
-    if (c.status === 'paused' || c.status === 'stopped') return { call: 'MONITOR', reasons: [`campaign is ${c.status}`], kpi: null, index: 0 };
+    if (!started) return ins(`not started: starts ${c.start}${c.status === 'planned' ? ' (planned)' : ''}`);
+    if (c.status === 'paused' || c.status === 'stopped') return { call: 'MONITOR', rule: `campaign is ${c.status}`, context: [], observed: {}, kpi: null, index: 0 };
     if (c.kpi === 'reg_rate') {
-      const closed = R.filter(r => addDays(r.week, 14) <= asOf); const contacts = closed.reduce((a, r) => a + (+r.units || 0), 0); const regs = R.reduce((a, r) => a + r.registrations, 0);
-      if (contacts < 500) return { call: 'INSUFFICIENT DATA', reasons: [`${contacts} contacts with a closed 14-day window (need 500)`], kpi: null, index: null };
-      const k = regs / contacts; const reasons = [`${pc(k)} of ${contacts.toLocaleString('en-IN')} contacted past visitors registered (${regs} ÷ ${contacts.toLocaleString('en-IN')})`];
-      return { call: k >= 0.10 ? 'SCALE' : k >= 0.05 ? 'CHANGE' : 'STOP', reasons, kpi: r3(k), index: k / (c.plan_kpi || 0.09) };
+      const closed = R.filter(r => !r.results_pending), open = R.filter(r => r.results_pending);
+      const contacts = closed.reduce((a, r) => a + (+r.units || 0), 0), regs = closed.reduce((a, r) => a + r.registrations, 0);
+      const ctx = open.map(r => `cohort sent ${r.activity_on} (${(+r.units || 0).toLocaleString('en-IN')} contacts) closes ${r.result_on}: not counted yet`);
+      if (contacts < 500) return ins(`${contacts.toLocaleString('en-IN')} contacts in closed 14-day cohorts (need 500)`, ctx, { closed_cohort_contacts: contacts });
+      const k = regs / contacts, rate = `${pc(k)} registration rate (${regs} ÷ ${contacts.toLocaleString('en-IN')} contacts in closed cohorts)`;
+      const call = k >= 0.10 ? 'SCALE' : k >= 0.05 ? 'CHANGE' : 'STOP';
+      return { call, rule: call === 'SCALE' ? `${rate} ≥ 10%` : call === 'CHANGE' ? `${rate} is between 5% and 10%` : `${rate} < 5%`, context: ctx, observed: { registration_rate: r3(k), registrations: regs, contacts }, source: `${closed.length} closed cohort(s)`, kpi: r3(k), index: k / (c.plan_kpi || 0.09) };
     }
     if (c.kpi === 'gsec') {
       const contacted = R.reduce((a, r) => a + (+r.units || 0), 0), replied = R.reduce((a, r) => a + (+r.units2 || 0), 0), students = R.reduce((a, r) => a + (+r.students || 0), 0);
       const weeksLive = Math.floor(daysBetween(c.start, asOf) / 7);
-      if (contacted < 50 || weeksLive < 3) return { call: 'INSUFFICIENT DATA', reasons: [`${contacted} colleges contacted, ${weeksLive} weeks live (need 50 and 3)`], kpi: null, index: null };
-      const reply = replied / contacted, group = div(students, replied) || 0; const reasons = [`reply rate ${pc(reply)} (${replied} ÷ ${contacted})`, `average group ${r1(group)} students`];
-      const call = reply >= 0.30 && group >= 8 ? 'SCALE' : (reply < 0.15 && weeksLive >= 4) ? 'STOP' : 'CHANGE';
-      return { call, reasons, kpi: r3(reply), index: (reply * Math.min(group, 12)) / (0.25 * 8) * 0.5 + 0.5 * (x.registrations / Math.max(1, x.plan_regs * (expectedShare(c, asOf) || 0.01))) };
+      if (contacted < 50 || weeksLive < 3) return ins(`${contacted} colleges contacted, ${weeksLive} weeks live (need 50 and 3)`, [], { colleges_contacted: contacted });
+      const reply = replied / contacted, group = div(students, replied) || 0, rp = `reply rate ${pc(reply)} (${replied} ÷ ${contacted})`, gp = `average group ${r1(group)}`;
+      let call, rule;
+      if (reply >= 0.30 && group >= 8) { call = 'SCALE'; rule = `${rp} ≥ 30% AND ${gp} ≥ 8`; }
+      else if (reply < 0.15 && weeksLive >= 4) { call = 'STOP'; rule = `${rp} < 15% at week ${weeksLive}`; }
+      else { call = 'CHANGE'; rule = reply < 0.15 ? `${rp} < 15% but only week ${weeksLive} (stop applies from week 4)` : reply < 0.30 ? `${rp} is between 15% and 30%` : `${gp} < 8 students`; }
+      return { call, rule, context: [call === 'CHANGE' && reply < 0.30 ? gp : ''].filter(Boolean), observed: { reply_rate: r3(reply), average_group: r1(group), colleges_contacted: contacted }, source: `${R.length} closed week(s)`, kpi: r3(reply), index: (reply * Math.min(group, 12)) / (0.25 * 8) * 0.5 + 0.5 * (x.registrations / Math.max(1, x.plan_regs * (expectedShare(c, asOf) || 0.01))) };
     }
     if (c.kpi === 'per_amb') {
-      const done = R.filter(r => r.complete !== false); const last3 = done.slice(-3).map(r => div(r.registrations, r.units) || 0);
-      if (done.length < 2) return { call: 'INSUFFICIENT DATA', reasons: [`${done.length} complete week(s) live (need 2)`], kpi: null, index: null };
-      const avg = last3.reduce((a, v) => a + v, 0) / last3.length; const reasons = [`${r1(avg)} registrations per active ambassador per week (last ${last3.length} weeks: ${last3.map(r1).join(', ')})`, `active now: ${done[done.length - 1].units}`];
-      const call = avg >= 3 ? 'SCALE' : (last3.length >= 3 && last3.every(v => v < 1)) ? 'STOP' : avg >= 1 ? 'CHANGE' : 'MONITOR';
-      return { call, reasons, kpi: r1(avg), index: avg / (c.plan_kpi || 1) * 0.5 + 0.5 };
+      const done = R.filter(r => !r.results_pending); const last3 = done.slice(-3).map(r => div(r.registrations, r.units) || 0);
+      if (done.length < 2) return ins(`${done.length} closed week(s) (need 2)`);
+      const avg = last3.reduce((a, v) => a + v, 0) / last3.length, ap = `${r1(avg)} registrations per active ambassador per week (last ${last3.length} closed weeks: ${last3.map(r1).join(', ')})`;
+      let call, rule;
+      if (avg >= 3) { call = 'SCALE'; rule = `${ap} ≥ 3`; }
+      else if (last3.length >= 3 && last3.every(v => v < 1)) { call = 'STOP'; rule = `below 1 in each of the last 3 closed weeks (${last3.map(r1).join(', ')})`; }
+      else if (avg >= 1) { call = 'CHANGE'; rule = `${ap} is between 1 and 3`; }
+      else { call = 'MONITOR'; rule = `${ap} < 1, but not for 3 consecutive weeks`; }
+      return { call, rule, context: [`active now: ${done[done.length - 1].units}`], observed: { per_ambassador_per_week: r1(avg), active: done[done.length - 1].units }, source: `${done.length} closed week(s)`, kpi: r1(avg), index: avg / (c.plan_kpi || 1) * 0.5 + 0.5 };
     }
     if (c.kpi === 'tour_city') {
-      const r = R[0]; if (!r || !c.round_date || addDays(c.round_date, 7) > asOf) return { call: 'INSUFFICIENT DATA', reasons: [c.round_date ? `round on ${c.round_date}; 7-day window closes ${addDays(c.round_date, 7)}` : 'round not held yet'], kpi: null, index: null };
-      const entries = +r.units || 0, conv = div(r.registrations, entries) || 0; const reasons = [`${entries} entries`, `${pc(conv)} registered within 7 days (${r.registrations} ÷ ${entries})`];
-      const call = entries < 100 ? 'STOP' : (entries >= 200 && conv >= 0.25) ? 'SCALE' : 'CHANGE';
-      return { call, reasons, kpi: entries, index: (entries * conv) / (200 * 0.25) };
+      const r = R[0];
+      if (!r) return ins(c.round_date ? `round on ${c.round_date} not held yet` : 'round not scheduled');
+      if (r.results_pending) return ins(`round held ${r.activity_on} with ${r.units} entries; 7-day registration window closes ${r.result_on}`, [], { entries: +r.units || 0 });
+      const entries = +r.units || 0, conv = div(r.registrations, entries) || 0, cv = `${pc(conv)} registered within 7 days (${r.registrations} ÷ ${entries})`;
+      let call, rule, context = [];
+      if (entries < 100) { call = 'STOP'; rule = `entries ${entries} < 100`; context = [`${cv}; SCALE would need ≥ 200 entries AND ≥ 25%`]; }
+      else if (entries >= 200 && conv >= 0.25) { call = 'SCALE'; rule = `entries ${entries} ≥ 200 AND ${cv} ≥ 25%`; }
+      else if (entries >= 200) { call = 'CHANGE'; rule = `entries ${entries} ≥ 200 but ${cv} < 25%`; }
+      else { call = 'CHANGE'; rule = `entries ${entries} are between 100 and 199`; context = [cv]; }
+      return { call, rule, context, observed: { entries, registered_7d: r.registrations, conversion_7d: r3(conv) }, source: `round ${r.activity_on}, 7-day window closed ${r.result_on}`, kpi: entries, index: (entries * conv) / (200 * 0.25) };
     }
     if (c.kpi === 'per_reel') {
-      const live = R.filter(r => addDays(r.week, 7) <= asOf); const reels = live.reduce((a, r) => a + (+r.units || 0), 0), regs = live.reduce((a, r) => a + r.registrations, 0);
-      if (reels < 2) return { call: 'INSUFFICIENT DATA', reasons: [`${reels} reel(s) live for 7 days (need 2)`], kpi: null, index: null };
-      const per = regs / reels; return { call: per >= 25 ? 'SCALE' : per >= 10 ? 'CHANGE' : 'STOP', reasons: [`${r1(per)} registrations per reel (${regs} ÷ ${reels})`], kpi: r1(per), index: per / (c.plan_kpi || 23.3) };
+      const live = R.filter(r => !r.results_pending); const reels = live.reduce((a, r) => a + (+r.units || 0), 0), regs = live.reduce((a, r) => a + r.registrations, 0);
+      if (reels < 2) return ins(`${reels} reel(s) with a closed 7-day window (need 2)`);
+      const per = regs / reels, pp = `${r1(per)} registrations per reel (${regs} ÷ ${reels})`; const call = per >= 25 ? 'SCALE' : per >= 10 ? 'CHANGE' : 'STOP';
+      return { call, rule: call === 'SCALE' ? `${pp} ≥ 25` : call === 'CHANGE' ? `${pp} is between 10 and 25` : `${pp} < 10`, context: [], observed: { per_reel: r1(per) }, kpi: r1(per), index: per / (c.plan_kpi || 23.3) };
     }
     // cpr: core channels
     const weeksLive = Math.floor(daysBetween(c.start, asOf) / 7);
-    if (x.registrations < 30 || weeksLive < 4) return { call: 'INSUFFICIENT DATA', reasons: [`${x.registrations} registrations, ${weeksLive} weeks live (need 30 and 4)`], kpi: null, index: null };
+    if (x.registrations < 30 || weeksLive < 4) return ins(`${x.registrations} observed registrations, ${weeksLive} weeks live (need 30 and 4)`, [], { registrations: x.registrations });
     const exp = x.plan_regs * (expectedShare(c, asOf) || 0); const pace = div(x.registrations, exp); const ratio = div(x.cpr, x.plan_cpr);
-    const reasons = [`${inr(x.cpr)} per registration vs ${inr(x.plan_cpr)} plan (${r1(ratio)}×)`, `pace ${pc(pace)} of plan (${x.registrations} vs ${Math.round(exp)} expected by now)`];
-    const call = ratio >= 1.8 ? 'STOP' : (ratio <= 0.8 && pace >= 1) ? 'SCALE' : pace < 0.8 ? 'CHANGE' : 'MONITOR';
-    return { call, reasons, kpi: rnd(x.cpr), index: pace == null ? null : clamp(pace, 0.3, 1.5) };
+    const cp = `${inr(x.cpr)} per registration = ${ratio == null ? '–' : ratio.toFixed(2)}× plan (${inr(x.plan_cpr)})`, pp = `pace ${pc(pace)} of plan (${x.registrations} vs ${Math.round(exp)} expected)`;
+    let call, rule;
+    if (ratio >= 1.8) { call = 'STOP'; rule = `${cp} ≥ 1.8×`; }
+    else if (ratio <= 0.8 && pace >= 1) { call = 'SCALE'; rule = `${cp} ≤ 0.8× AND ${pp} ≥ 100%`; }
+    else if (pace < 0.8) { call = 'CHANGE'; rule = `${pp} < 80%`; }
+    else { call = 'MONITOR'; rule = `no rule triggered: ${cp}, ${pp}`; }
+    return { call, rule, context: [], observed: { cost_per_registration: rnd(x.cpr), cost_vs_plan: r1(ratio), pace_vs_plan: r3(pace) }, source: `${R.length} closed week(s)`, kpi: rnd(x.cpr), index: pace == null ? null : clamp(pace, 0.3, 1.5) };
   }
 
-  /** What-if: move `amount` from one campaign to another. Uses each campaign's forecast cost per attendee and a 0.7 diminishing-returns factor on new money. */
-  function evaluateReallocation(WS, fromId, toId, amount) {
-    const M = opsCompute(WS); const f = M.list.find(x => x.id === fromId), t = M.list.find(x => x.id === toId);
-    if (!f || !t) return { error: 'unknown campaign id', valid_ids: M.list.map(x => x.id) };
-    const cpaF = div(f.budget_inr, f.forecast_att), cpaT = div(t.budget_inr, t.forecast_att);
-    const lost = cpaF ? amount / cpaF : 0, gained = cpaT ? (amount / cpaT) * 0.7 : null;
-    return { from: { id: f.id, name: f.name, budget: f.budget_inr, forecast_attendees: f.forecast_att, cost_per_forecast_attendee: rnd(cpaF) }, to: { id: t.id, name: t.name, budget: t.budget_inr, forecast_attendees: t.forecast_att, cost_per_forecast_attendee: rnd(cpaT) },
-      amount_inr: amount, attendees_lost: rnd(lost), attendees_gained: gained == null ? null : rnd(gained), net_change: gained == null ? null : rnd(gained - lost),
-      forecast_before: M.forecast.projected_attendees, forecast_after: gained == null ? null : rnd(M.forecast.projected_attendees + (gained - lost) * (1 - (t.initiative === 'core' ? 0 : WS.assumptions.overlap))),
-      assumptions: ['Money removed loses attendees at the source campaign’s forecast cost per attendee.', 'New money buys attendees at 70% of the target campaign’s forecast efficiency (diminishing returns).', 'Estimate only; validate with the target campaign’s next 2 weeks.'],
-      caveat: t.budget_inr === 0 ? 'Target has ₹0 cash budget (sponsor-funded); cash there does not map to attendees.' : null };
+  /** Budget transfers. Transferable = allocation − posted spend (as of the date) − separately tracked obligations. */
+  function validateTransfer(WS, fromId, toId, amount, asOfIn) {
+    const asOf = asOfIn || WS.asOf; const rows = observedRows(WS, asOf);
+    const f = WS.campaigns.find(c => c.id === fromId), t = WS.campaigns.find(c => c.id === toId);
+    const amt = Number(amount);
+    if (!f || !t) return { ok: false, reason: 'Unknown campaign.', valid_ids: WS.campaigns.map(c => c.id) };
+    const bal = balanceOf(f, rows);
+    if (!isFinite(amt) || amt <= 0) return { ok: false, reason: 'Enter an amount above ₹0.', from_balance: bal };
+    if (Math.round(amt) !== amt) return { ok: false, reason: 'Use whole rupees.', from_balance: bal };
+    if (fromId === toId) return { ok: false, reason: 'Choose two different campaigns.', from_balance: bal };
+    if (!(+t.budget_inr > 0) || !(+t.plan_regs > 0)) return { ok: false, reason: `${t.name} has no cash cost model (it is sponsor-funded or has no plan), so cash there would not buy registrations.`, from_balance: bal };
+    if (t.status === 'stopped') return { ok: false, reason: `${t.name} is stopped.`, from_balance: bal };
+    if (t.end && t.end < asOf) return { ok: false, reason: `${t.name} already finished on ${t.end}; new cash cannot be used there.`, from_balance: bal };
+    if (amt > bal.transferable) return { ok: false, reason: bal.transferable === 0 ? `Nothing is transferable from ${f.name}: allocation ${inr(bal.allocation)} − posted spend ${inr(bal.posted_spend)} − obligations ${inr(bal.obligations)} = ₹0.` : `Only ${inr(bal.transferable)} is transferable from ${f.name} (allocation ${inr(bal.allocation)} − posted spend ${inr(bal.posted_spend)} − obligations ${inr(bal.obligations)}).`, from_balance: bal };
+    return { ok: true, from_balance: bal, amount: amt };
+  }
+  /** Pure: returns a new workspace with the transfer applied. Registrations move at each campaign's plan cost per registration (new money at 70%: diminishing returns). */
+  function applyTransfer(WS, fromId, toId, amount) {
+    const W = JSON.parse(JSON.stringify(WS)); const f = W.campaigns.find(c => c.id === fromId), t = W.campaigns.find(c => c.id === toId);
+    const cprF = div(+f.budget_inr, +f.plan_regs), cprT = div(+t.budget_inr, +t.plan_regs);
+    const lost = cprF ? amount / cprF : 0, gained = cprT ? (amount / cprT) * 0.7 : 0;
+    f.budget_inr = +f.budget_inr - amount; t.budget_inr = +t.budget_inr + amount;
+    f.plan_regs = Math.max(0, Math.round(+f.plan_regs - lost)); t.plan_regs = Math.round(+t.plan_regs + gained);
+    W.transfers = (W.transfers || []).concat({ from: fromId, to: toId, amount_inr: amount, registrations_lost: Math.round(lost), registrations_gained: Math.round(gained) });
+    return W;
+  }
+  function previewTransfer(WS, fromId, toId, amount, asOfIn) {
+    const asOf = asOfIn || WS.asOf; const v = validateTransfer(WS, fromId, toId, amount, asOf);
+    if (!v.ok) return { ok: false, reason: v.reason, from_balance: v.from_balance };
+    const before = opsCompute(WS, asOf), W2 = applyTransfer(WS, fromId, toId, v.amount), after = opsCompute(W2, asOf);
+    const f0 = before.list.find(x => x.id === fromId), t0 = before.list.find(x => x.id === toId), f1 = after.list.find(x => x.id === fromId), t1 = after.list.find(x => x.id === toId);
+    return { ok: true, amount_inr: v.amount, from: { id: fromId, name: f0.name, budget_before: f0.budget_inr, budget_after: f1.budget_inr, transferable_before: v.from_balance.transferable, forecast_attendees_before: f0.forecast_att, forecast_attendees_after: f1.forecast_att },
+      to: { id: toId, name: t0.name, budget_before: t0.budget_inr, budget_after: t1.budget_inr, forecast_attendees_before: t0.forecast_att, forecast_attendees_after: t1.forecast_att },
+      allocated_before: before.budget.allocated, allocated_after: after.budget.allocated, forecast_before: before.forecast.projected_attendees, forecast_after: after.forecast.projected_attendees, net_change: after.forecast.projected_attendees - before.forecast.projected_attendees, as_of: asOf,
+      method: 'Computed by applying the transfer to a copy of the workspace and re-running the same engine used after saving. Registrations move at plan cost per registration; new money buys at 70% (diminishing returns). Estimate only.' };
   }
 
   /** Strict arithmetic evaluator for the Copilot: numbers, + - * / ( ) and %. */
@@ -429,6 +524,6 @@
   }
 
   root.RG = { util: { div, r1, r3, rnd, inr, pc, addDays, istDay, weekStart, daysBetween, eod, clamp }, PACE, STAGES, H25, PRESETS, ASSUMPTION_META, EVENT27, KPI, THRESHOLDS,
-    hist: { expandSeed, normalise, compute: histCompute }, plan: { model: planModel, scenarios: planScenarios }, ops: { seed: opsSeed, compute: opsCompute, reallocate: evaluateReallocation, expectedShare }, calculate };
+    hist: { expandSeed, normalise, compute: histCompute }, plan: { model: planModel, scenarios: planScenarios }, ops: { seed: opsSeed, compute: opsCompute, series: opsSeries, observability, observedRows, balanceOf, validateTransfer, applyTransfer, previewTransfer, expectedShare, OBS_RULE }, calculate };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.RG;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
