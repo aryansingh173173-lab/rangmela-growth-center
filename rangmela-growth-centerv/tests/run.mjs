@@ -96,4 +96,26 @@ t('base without City Tour sponsors = 2,922', RG.plan.model({ tour_sponsor_secure
 t('saved base: 4,021 unique, 3,152 attendees, ₹2,98,000 cash', [RG.plan.model(WS.assumptions).funnel.unique_registrations, RG.plan.model(WS.assumptions).funnel.projected_attendees, RG.plan.model(WS.assumptions).budget.festival_cash], [4021, 3152, 298000]);
 t('opening view separates commitment, base plan, forecast, actual', [gate && RG.ops.compute(WS).headline.commitment, RG.ops.compute(WS).headline.base_plan, typeof RG.ops.compute(WS).headline.forecast_at_date, RG.ops.compute(WS).headline.actual_attendees], [3000, 3152, 'number', null]);
 t('City Tour funding: plan assumes ₹2.4L sponsor + ₹1.8L barter; simulation has signed ₹40k + ₹30k', (f => [f.festival_cash, f.sponsor_cash_assumed, f.mall_barter_assumed, f.sponsor_cash_signed, f.mall_barter_signed])(RG.ops.compute(WS).funding), [60000, 240000, 180000, 40000, 30000]);
+// 9. Transfers across as-of dates: historical snapshots are preview-only; writes are checked against the latest posted ledger
+const clone = o => JSON.parse(JSON.stringify(o));
+t('latest posted ledger date = 14 Dec 2026', RG.ops.ledgerDate(WS), '2026-12-14');
+t('End Nov is a historical snapshot; 14 Dec is not', [RG.ops.isHistorical(WS, '2026-11-30'), RG.ops.isHistorical(WS, '2026-12-14')], [true, false]);
+const hpR = RG.ops.previewTransfer(WS, 'T-RAN', 'W1', 5000, '2026-11-30');
+t('End Nov: Ranchi ₹5,000 previews (spend not yet posted then) but cannot be applied; the ledger has ₹0', [hpR.ok, hpR.historical, hpR.can_apply, hpR.ledger_check.ok, hpR.ledger_check.transferable_inr, /Preview only/.test(hpR.apply_block)], [true, true, false, false, 0, true]);
+const hpK = RG.ops.previewTransfer(WS, 'K2', 'W1', 1000, '2026-11-30');
+t('End Nov: even a fundable ₹1,000 transfer is preview-only', [hpK.ok, hpK.can_apply, hpK.ledger_check.ok], [true, false, true]);
+t('shared write path refuses a request made from a historical view', (r => [r.ok, r.historical])(RG.ops.commitTransfer(WS, 'K2', 'W1', 1000, { asOf: '2026-11-30' })), [false, true]);
+t('shared write path refuses when the saved workspace view is historical', (r => [r.ok, r.historical])(RG.ops.commitTransfer({ ...clone(WS), asOf: '2026-11-30' }, 'K2', 'W1', 1000, { asOf: '2026-12-14' })), [false, true]);
+const gR = RG.ops.previewTransfer(WS, 'T-RAN', 'W1', 5000, '2026-12-14'), cR = RG.ops.commitTransfer(WS, 'T-RAN', 'W1', 5000, { asOf: '2026-12-14' });
+t('14 Dec gate: Ranchi ₹5,000 rejected in preview and in the write path (₹0 transferable)', [gR.ok, gR.can_apply, cR.ok, /= ₹0/.test(cR.reason)], [false, false, false, true]);
+const p1 = RG.ops.previewTransfer(WS, 'K2', 'W1', 1000, '2026-12-14'); const c1 = RG.ops.commitTransfer(WS, 'K2', 'W1', 1000, { asOf: '2026-12-14', transfer_id: 'T1' }); const r1 = clone(c1.ws);
+t('valid ₹1,000: applicable, total allocated cash preserved, forecast equals preview', [p1.can_apply, c1.ok, c1.allocated, p1.allocated_after, c1.forecast === p1.forecast_after], [true, true, 298000, 298000, true]);
+t('valid ₹1,000 survives a save/reload round trip', [RG.ops.compute(r1).budget.allocated, RG.ops.compute(r1).forecast.projected_attendees, r1.transfers.length, r1.transfers[0].checked_against_ledger, r1.campaigns.find(c => c.id === 'K2').budget_inr, r1.campaigns.find(c => c.id === 'W1').budget_inr], [298000, p1.forecast_after, 1, '2026-12-14', 29000, 26000]);
+t('the same transfer_id applied twice changes nothing', (r => [r.ok, r.duplicate])(RG.ops.commitTransfer(r1, 'K2', 'W1', 1000, { asOf: '2026-12-14', transfer_id: 'T1' })), [false, true]);
+const pv16 = RG.ops.previewTransfer(WS, 'K2', 'W1', 16500, '2026-12-14'); const late = clone(WS); const base = late.weekly.find(w => w.campaign_id === 'K2' && w.week === '2026-12-07'); late.weekly.push({ ...base, id: 'late-K2', spend_inr: 4000, registrations: 0, duplicates: 0, confirmed: 0, units: 0 });
+const cLate = RG.ops.commitTransfer(late, 'K2', 'W1', 16500, { asOf: '2026-12-14' });
+t('stale preview: a posting saved after the preview is caught on save (₹16,500 previewed, ₹12,500 left)', [pv16.can_apply, cLate.ok, /Only ₹12,500/.test(cLate.reason)], [true, false, true]);
+const later = clone(WS); later.weekly.push({ ...base, id: 'jan-K2', week: '2027-01-04', spend_inr: 1000, registrations: 0, duplicates: 0, confirmed: 0, units: 0 });
+t('a later posting moves the ledger date; 14 Dec then becomes historical', [RG.ops.ledgerDate(later), RG.ops.previewTransfer(later, 'K2', 'W1', 1000, '2026-12-14').can_apply], ['2027-01-10', false]);
+t('transfer sources use ledger balances (Ranchi not a source at End Nov)', RG.ops.compute(WS, '2026-11-30').transfer_sources.some(x => x.id === 'T-RAN'), false);
 console.log(out.join('\n')); console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
