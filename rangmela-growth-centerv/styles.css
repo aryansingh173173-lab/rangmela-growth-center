@@ -180,3 +180,4 @@ input.chg { background: #FFF1C7; border-color: var(--mari); }
   .evidence .ev-k { display: block; min-width: 0; }
 }
 .ruleline{background:#FFF4EC;border-left:3px solid #E2602B;padding:6px 9px;margin:0 0 8px;border-radius:6px;font-size:13px}
+.badge.hist{background:#FDECEC;color:#9B1C24;border:1px solid #F3B8BC}
